@@ -1,0 +1,700 @@
+import { User, signInWithPopup, signOut } from 'firebase/auth';
+import { ArrowLeft, Loader2 } from 'lucide-react';
+import { FormEvent, KeyboardEvent, ClipboardEvent, useEffect, useRef, useState } from 'react';
+import { auth, googleProvider } from '../../firebase';
+import { COPY } from '../../i18n/translations';
+import { Language } from '../../utils/formatters';
+import { BreakPointLogo } from '../BreakPointLogo';
+
+export interface OtpAuthCompletedPayload {
+  email: string;
+  firstName: string;
+  loginCount: number;
+  needsName: boolean;
+  token: string;
+  preferredLanguage?: 'en' | 'ar' | 'de';
+  preferredCurrency?: 'EGP' | 'USD' | 'EUR' | 'SAR' | 'AED' | 'GBP';
+  preferredTheme?: 'light' | 'dark';
+}
+
+interface AuthScreenProps {
+  language: Language;
+  initialStep?: 'email' | 'name';
+  pendingOtpUser?: {
+    email: string;
+    token: string | null;
+    loginCount: number;
+  } | null;
+  onChangeLanguage: (lang: Language) => void;
+  onOtpVerified: (payload: OtpAuthCompletedPayload) => void;
+  onOtpNameSaved: (firstName: string) => void;
+  onGoogleAuthenticated: (user: User) => Promise<void>;
+  onCancelPendingName?: () => void;
+}
+
+function GoogleGIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.3 0 6.08-1.09 8.105-2.96l-3.88-3.05c-1.09.73-2.48 1.16-4.225 1.16-3.25 0-6.01-2.19-6.995-5.14H1.01v3.14C3.055 21.2 7.21 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.005 14.01A7.19 7.19 0 0 1 4.62 12c0-.7.13-1.38.385-2.01V6.85H1.01A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.01 5.15l3.995-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.85c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.29 0 12 0 7.21 0 3.055 2.8 1.01 6.85l3.995 3.14C5.99 7.04 8.75 4.85 12 4.85Z"
+      />
+    </svg>
+  );
+}
+
+export function AuthScreen({
+  language,
+  initialStep = 'email',
+  pendingOtpUser = null,
+  onChangeLanguage,
+  onOtpVerified,
+  onOtpNameSaved,
+  onGoogleAuthenticated,
+  onCancelPendingName,
+}: AuthScreenProps) {
+  const t = COPY[language].auth;
+  const brand = COPY[language].brand;
+
+  const [step, setStep] = useState<'email' | 'code' | 'name'>(initialStep);
+  const [email, setEmail] = useState(pendingOtpUser?.email ?? '');
+  const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const [firstName, setFirstName] = useState('');
+  const [activeToken, setActiveToken] = useState<string | null>(
+    pendingOtpUser?.token ?? null,
+  );
+  const [activeLoginCount, setActiveLoginCount] = useState<number>(
+    pendingOtpUser?.loginCount ?? 1,
+  );
+
+  const [submitting, setSubmitting] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(0);
+  const [lockedOut, setLockedOut] = useState(false);
+
+  const boxRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSubmittedCodeRef = useRef<string>('');
+
+  // Sync external initialStep changes (e.g., restored cookie session needing name)
+  useEffect(() => {
+    if (initialStep === 'name' && pendingOtpUser) {
+      setStep('name');
+      setEmail(pendingOtpUser.email);
+      setActiveToken(pendingOtpUser.token);
+      setActiveLoginCount(pendingOtpUser.loginCount);
+    }
+  }, [initialStep, pendingOtpUser]);
+
+  // Resend 30-second countdown timer
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [cooldown]);
+
+  // Autofocus first box or name box on step transition
+  useEffect(() => {
+    if (step === 'code') {
+      const id = window.setTimeout(() => boxRefs.current[0]?.focus(), 60);
+      return () => window.clearTimeout(id);
+    }
+    if (step === 'name') {
+      const id = window.setTimeout(() => nameInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(id);
+    }
+  }, [step]);
+
+  const requestOtpForEmail = async (targetEmail: string, isResend: boolean) => {
+    setSubmitting(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const res = await fetch('/api/auth/request-otp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ email: targetEmail }),
+      });
+      const data = (await res.json()) as {
+        sent?: boolean;
+        errorCode?: string;
+        retryAfterSeconds?: number;
+        cooldownSeconds?: number;
+        message?: string;
+      };
+
+      if (!res.ok) {
+        if (data.errorCode === 'EMAIL_NOT_CONFIGURED') {
+          setErrorMsg(t.errEmailNotConfigured);
+        } else if (data.errorCode === 'OTP_COOLDOWN') {
+          setCooldown(data.retryAfterSeconds ?? 30);
+          setErrorMsg(t.errCooldown);
+        } else if (data.errorCode === 'INVALID_EMAIL') {
+          setErrorMsg(t.errInvalidEmail);
+        } else {
+          setErrorMsg(data.message || t.errNetwork);
+        }
+        return;
+      }
+
+      setDigits(['', '', '', '', '', '']);
+      lastSubmittedCodeRef.current = '';
+      setLockedOut(false);
+      setCooldown(data.cooldownSeconds ?? 30);
+      setStep('code');
+      if (isResend) {
+        setInfoMsg(t.codeResent);
+        window.setTimeout(() => boxRefs.current[0]?.focus(), 60);
+      }
+    } catch {
+      setErrorMsg(t.errNetwork);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleEmailSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const clean = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) {
+      setErrorMsg(t.errInvalidEmail);
+      return;
+    }
+    setEmail(clean);
+    await requestOtpForEmail(clean, false);
+  };
+
+  const verifyOtpCode = async (code: string) => {
+    if (submitting || lockedOut) return;
+    if (!/^\d{6}$/.test(code)) return;
+    lastSubmittedCodeRef.current = code;
+    setSubmitting(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+
+    try {
+      const res = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
+      });
+
+      const data = (await res.json()) as {
+        authenticated?: boolean;
+        email?: string;
+        firstName?: string;
+        loginCount?: number;
+        preferredLanguage?: 'en' | 'ar' | 'de';
+        preferredCurrency?: 'EGP' | 'USD' | 'EUR';
+        preferredTheme?: 'light' | 'dark';
+        needsName?: boolean;
+        token?: string;
+        errorCode?: string;
+        attemptsRemaining?: number;
+        message?: string;
+      };
+
+      if (!res.ok || !data.authenticated || !data.email || !data.token) {
+        if (data.errorCode === 'TOO_MANY_ATTEMPTS') {
+          setLockedOut(true);
+          setErrorMsg(t.errMaxAttempts);
+        } else if (data.errorCode === 'OTP_EXPIRED') {
+          setLockedOut(true);
+          setErrorMsg(t.errCodeExpired);
+        } else if (data.errorCode === 'OTP_INVALID') {
+          const left = data.attemptsRemaining ?? 0;
+          const suffix = left === 1 ? t.attemptLeftSuffix : t.attemptsLeftSuffix;
+          setErrorMsg(`${t.errWrongCode} ${left} ${suffix}.`);
+          setDigits(['', '', '', '', '', '']);
+          window.setTimeout(() => boxRefs.current[0]?.focus(), 40);
+        } else {
+          setErrorMsg(data.message || t.errNetwork);
+        }
+        return;
+      }
+
+      if (data.needsName) {
+        setActiveToken(data.token);
+        setActiveLoginCount(data.loginCount ?? 1);
+        onOtpVerified({
+          email: data.email,
+          firstName: '',
+          loginCount: data.loginCount ?? 1,
+          preferredLanguage: data.preferredLanguage,
+          preferredCurrency: data.preferredCurrency,
+          preferredTheme: data.preferredTheme,
+          needsName: true,
+          token: data.token,
+        });
+        setStep('name');
+      } else {
+        onOtpVerified({
+          email: data.email,
+          firstName: data.firstName || '',
+          loginCount: data.loginCount ?? 1,
+          preferredLanguage: data.preferredLanguage,
+          preferredCurrency: data.preferredCurrency,
+          preferredTheme: data.preferredTheme,
+          needsName: false,
+          token: data.token,
+        });
+      }
+    } catch {
+      setErrorMsg(t.errNetwork);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleBoxChange = (index: number, rawValue: string) => {
+    const cleanDigits = rawValue.replace(/\D/g, '');
+    if (!cleanDigits) {
+      const next = [...digits];
+      next[index] = '';
+      setDigits(next);
+      setErrorMsg(null);
+      lastSubmittedCodeRef.current = '';
+      return;
+    }
+
+    // Handle multi-digit paste/autofill directly inside onChange
+    if (cleanDigits.length > 1) {
+      const next = [...digits];
+      for (let offset = 0; offset < cleanDigits.length && index + offset < 6; offset++) {
+        next[index + offset] = cleanDigits[offset];
+      }
+      setDigits(next);
+      setErrorMsg(null);
+      const nextFocus = Math.min(5, index + cleanDigits.length);
+      boxRefs.current[nextFocus]?.focus();
+      const joined = next.join('');
+      if (joined.length === 6 && joined !== lastSubmittedCodeRef.current) {
+        void verifyOtpCode(joined);
+      }
+      return;
+    }
+
+    const next = [...digits];
+    next[index] = cleanDigits[0];
+    setDigits(next);
+    setErrorMsg(null);
+    if (index < 5) {
+      boxRefs.current[index + 1]?.focus();
+    }
+    const joined = next.join('');
+    if (joined.length === 6 && joined !== lastSubmittedCodeRef.current) {
+      void verifyOtpCode(joined);
+    }
+  };
+
+  const handleBoxKeyDown = (index: number, e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace') {
+      if (!digits[index] && index > 0) {
+        const next = [...digits];
+        next[index - 1] = '';
+        setDigits(next);
+        boxRefs.current[index - 1]?.focus();
+      }
+    } else if (e.key === 'ArrowLeft' && index > 0) {
+      boxRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && index < 5) {
+      boxRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleBoxPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    const next = ['', '', '', '', '', ''];
+    for (let i = 0; i < pasted.length; i++) {
+      next[i] = pasted[i];
+    }
+    setDigits(next);
+    setErrorMsg(null);
+    const focusIdx = Math.min(5, pasted.length - 1);
+    boxRefs.current[Math.max(0, focusIdx)]?.focus();
+    if (pasted.length === 6 && pasted !== lastSubmittedCodeRef.current) {
+      void verifyOtpCode(pasted);
+    }
+  };
+
+  const handleGoogleClick = async () => {
+    setGoogleBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (!credential.user.emailVerified) {
+        await signOut(auth);
+        setErrorMsg(t.errGoogleEmailUnverified);
+        return;
+      }
+      await onGoogleAuthenticated(credential.user);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+        setErrorMsg(null);
+      } else {
+        setErrorMsg(t.errGoogleFailed);
+      }
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleNameSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const clean = firstName.trim().slice(0, 64);
+    if (!clean) {
+      setErrorMsg(t.errNameRequired);
+      return;
+    }
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (activeToken) {
+        headers.Authorization = `Bearer ${activeToken}`;
+      }
+      const res = await fetch('/api/auth/profile', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ firstName: clean }),
+      });
+      if (!res.ok) {
+        const data = (await res.json()) as { message?: string };
+        setErrorMsg(data.message || t.errNetwork);
+        return;
+      }
+      onOtpNameSaved(clean);
+    } catch {
+      setErrorMsg(t.errNetwork);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-dvh w-full max-w-full flex-col justify-between bg-transparent pt-[calc(16px+env(safe-area-inset-top,0px))] pb-[calc(16px+env(safe-area-inset-bottom,0px))] pl-[calc(var(--bp-page-px)+env(safe-area-inset-left,0px))] pr-[calc(var(--bp-page-px)+env(safe-area-inset-right,0px))] text-[var(--text-primary)]">
+      {/* Top minimal bar: Brand + Language switch */}
+      <div className="mx-auto flex w-full max-w-md flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <BreakPointLogo size={34} />
+          <span className="text-[16px] font-bold tracking-tight text-[var(--text-primary)]">
+            {brand}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1">
+          {(
+            [
+              ['en', 'EN'],
+              ['ar', 'العربية'],
+              ['de', 'DE'],
+            ] as [Language, string][]
+          ).map(([code, label]) => (
+            <button
+              key={code}
+              type="button"
+              onClick={() => onChangeLanguage(code)}
+              className={`min-h-[32px] rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                language === code
+                  ? 'liquid-glass-chip text-white'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Centered Apple-minimal Auth Card */}
+      <main className="mx-auto my-6 w-full max-w-[26rem]">
+        <div className="rounded-[var(--bp-card-radius)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-[clamp(1.125rem,4vw,1.75rem)] shadow-[0_8px_30px_rgba(0,0,0,0.04)]">
+          <BreakPointLogo
+            size={64}
+            className="mb-4 shadow-md ring-1 ring-black/10 dark:ring-white/12"
+          />
+          {step === 'email' && (
+            <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-5">
+              <div className="space-y-1.5">
+                <h1 className="text-[clamp(1.375rem,4vw,1.625rem)] leading-tight font-bold tracking-tight text-[var(--text-primary)]">
+                  {t.signInTitle}
+                </h1>
+                <p className="text-[14px] text-[var(--text-secondary)]">
+                  {t.signInSubtitle}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] px-3.5 py-2 transition-colors focus-within:border-[#B6E21E]">
+                  <label
+                    htmlFor="auth-email"
+                    className="block text-[11px] font-medium text-[var(--text-muted)]"
+                  >
+                    {t.emailLabel}
+                  </label>
+                  <input
+                    id="auth-email"
+                    type="email"
+                    dir="ltr"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder={t.emailPlaceholder}
+                    className="mt-0.5 min-h-[44px] w-full bg-transparent text-[16px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+                </div>
+
+                {errorMsg && (
+                  <p
+                    role="alert"
+                    className="rounded-xl bg-[var(--semantic-loss-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[#E5484D]"
+                  >
+                    {errorMsg}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting || googleBusy}
+                  className="liquid-glass-btn flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[20px] px-4 text-[14.5px] font-semibold text-white disabled:opacity-50"
+                >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>{submitting ? t.sendingCode : t.continueBtn}</span>
+                </button>
+              </div>
+
+              <div className="relative flex items-center justify-center py-0.5">
+                <span className="h-px w-full bg-[var(--border-hairline)]" />
+                <span className="bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-muted)]">
+                  {t.orDivider}
+                </span>
+                <span className="h-px w-full bg-[var(--border-hairline)]" />
+              </div>
+
+              <button
+                type="button"
+                disabled={submitting || googleBusy}
+                onClick={() => void handleGoogleClick()}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--border-hairline)] bg-white px-4 text-[14px] font-semibold text-[#0B0B0B] transition-colors hover:bg-zinc-50 active:scale-[0.99] disabled:opacity-50"
+              >
+                {googleBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#0B0B0B]" />
+                ) : (
+                  <GoogleGIcon />
+                )}
+                <span>{t.continueWithGoogle}</span>
+              </button>
+            </form>
+          )}
+
+          {step === 'code' && (
+            <div className="space-y-5">
+              <div className="space-y-1.5">
+                <h1 className="text-[24px] leading-tight font-bold tracking-tight text-[var(--text-primary)]">
+                  {t.enterCodeTitle}
+                </h1>
+                <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                  {t.codeSentTo}{' '}
+                  <span dir="ltr" className="font-semibold text-[var(--text-primary)]">
+                    {email}
+                  </span>
+                </p>
+                <p className="text-[11.5px] text-[var(--text-muted)]">
+                  {t.codeExpiresHint}
+                </p>
+              </div>
+
+              {/* 6 Separate Digit Boxes (always LTR for numeric OTP entry) */}
+              <div dir="ltr" className="grid grid-cols-6 gap-[clamp(0.25rem,1.6vw,0.5rem)]">
+                {digits.map((digit, idx) => (
+                  <input
+                    key={idx}
+                    ref={(el) => {
+                      boxRefs.current[idx] = el;
+                    }}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                    maxLength={6}
+                    disabled={submitting || lockedOut}
+                    aria-label={`${t.enterCodeTitle} ${idx + 1}`}
+                    value={digit}
+                    onChange={(e) => handleBoxChange(idx, e.target.value)}
+                    onKeyDown={(e) => handleBoxKeyDown(idx, e)}
+                    onPaste={handleBoxPaste}
+                    className={`font-num min-h-[44px] h-[clamp(2.75rem,12vw,3.25rem)] w-full min-w-0 rounded-2xl border bg-[var(--bg-input)] text-center text-[20px] font-bold text-[var(--text-primary)] transition-colors focus:border-[#B6E21E] focus:bg-[var(--bg-surface)] focus:outline-none disabled:opacity-50 ${
+                      errorMsg
+                        ? 'border-[#E5484D]'
+                        : digit
+                          ? 'border-[var(--border-strong)]'
+                          : 'border-[var(--border-hairline)]'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              {errorMsg && (
+                <p
+                  role="alert"
+                  className="rounded-xl bg-[var(--semantic-loss-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[#E5484D]"
+                >
+                  {errorMsg}
+                </p>
+              )}
+
+              {infoMsg && !errorMsg && (
+                <p className="rounded-xl bg-[var(--accent-lime-soft)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--text-primary)]">
+                  {infoMsg}
+                </p>
+              )}
+
+              <button
+                type="button"
+                disabled={submitting || lockedOut || digits.join('').length < 6}
+                onClick={() => void verifyOtpCode(digits.join(''))}
+                className="liquid-glass-btn flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[20px] px-4 text-[14.5px] font-semibold text-white disabled:opacity-45"
+              >
+                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{submitting ? t.verifyingCode : t.continueBtn}</span>
+              </button>
+
+              <div className="flex items-center justify-between pt-1 text-[13px]">
+                <button
+                  type="button"
+                  disabled={submitting || cooldown > 0}
+                  onClick={() => void requestOtpForEmail(email, true)}
+                  className="font-semibold text-[var(--text-primary)] underline-offset-4 hover:underline disabled:text-[var(--text-muted)] disabled:no-underline"
+                >
+                  {cooldown > 0 ? `${t.resendIn} ${cooldown}s` : t.resendCode}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setStep('email');
+                    setDigits(['', '', '', '', '', '']);
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                    setLockedOut(false);
+                  }}
+                  className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5 rtl:scale-x-[-1]" />
+                  <span>{t.changeEmail}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {step === 'name' && (
+            <form onSubmit={(e) => void handleNameSubmit(e)} className="space-y-5">
+              <div className="space-y-1.5">
+                <h1 className="text-[24px] leading-tight font-bold tracking-tight text-[var(--text-primary)]">
+                  {t.nameTitle}
+                </h1>
+                <p className="text-[13.5px] text-[var(--text-secondary)]">
+                  {t.nameSubtitle}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] px-3.5 py-2 focus-within:border-[#B6E21E]">
+                  <label
+                    htmlFor="auth-first-name"
+                    className="block text-[11px] font-medium text-[var(--text-muted)]"
+                  >
+                    {t.firstNameLabel}
+                  </label>
+                  <input
+                    ref={nameInputRef}
+                    id="auth-first-name"
+                    type="text"
+                    maxLength={64}
+                    autoComplete="given-name"
+                    value={firstName}
+                    onChange={(e) => {
+                      setFirstName(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder={t.firstNamePlaceholder}
+                    className="mt-0.5 min-h-[44px] w-full bg-transparent text-[16px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+                </div>
+
+                {errorMsg && (
+                  <p
+                    role="alert"
+                    className="rounded-xl bg-[var(--semantic-loss-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[#E5484D]"
+                  >
+                    {errorMsg}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="liquid-glass-btn flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[20px] px-4 text-[14.5px] font-semibold text-white disabled:opacity-50"
+                >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>{submitting ? t.savingName : t.continueBtn}</span>
+                </button>
+
+                {onCancelPendingName && (
+                  <button
+                    type="button"
+                    onClick={onCancelPendingName}
+                    className="w-full py-1 text-center text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    {t.changeEmail}
+                  </button>
+                )}
+              </div>
+
+              <span className="sr-only">{activeLoginCount}</span>
+            </form>
+          )}
+        </div>
+      </main>
+
+      <footer className="mx-auto w-full max-w-md text-center text-[11.5px] text-[var(--text-muted)]">
+        {COPY[language].tagline}
+      </footer>
+    </div>
+  );
+}

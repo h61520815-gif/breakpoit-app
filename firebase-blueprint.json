@@ -1,0 +1,466 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private BreakPoint user profile storing display first name, login counter for greeting state, and preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "loginCount": {
+          "type": "integer"
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en", "ar", "de"]
+        },
+        "preferredCurrency": {
+          "type": "string",
+          "enum": ["EGP", "USD", "SAR", "AED", "EUR", "GBP"]
+        },
+        "preferredTheme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "firstName",
+        "loginCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FinancialAnalysis": {
+      "title": "FinancialAnalysis",
+      "description": "Private per-user BreakPoint financial analysis document (unified Break-Even Point model).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "modelType": {
+          "type": "string",
+          "enum": ["breakeven", "harvard", "t5"]
+        },
+        "analysisTab": {
+          "type": "string",
+          "enum": ["required_units", "sales_evaluation"]
+        },
+        "harvardSolveFor": {
+          "type": "string",
+          "enum": ["breakeven", "target_profit"]
+        },
+        "periodType": {
+          "type": "string",
+          "enum": ["daily", "monthly", "quarterly", "yearly", "custom", "month", "quarter", "year"]
+        },
+        "periodName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "periodDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "periodEndDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "periodCustomLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["EGP", "USD", "SAR", "AED", "EUR", "GBP"]
+        },
+        "fixedCosts": {
+          "type": "number"
+        },
+        "variableCostPerUnit": {
+          "type": "number"
+        },
+        "sellingPricePerUnit": {
+          "type": "number"
+        },
+        "expectedUnitsToSell": {
+          "type": "number"
+        },
+        "expectedMonthlyUnits": {
+          "type": "number"
+        },
+        "monthlySalesRevenue": {
+          "type": "number"
+        },
+        "targetProfit": {
+          "type": "number"
+        },
+        "useItemizedFixed": {
+          "type": "boolean"
+        },
+        "useItemizedVariable": {
+          "type": "boolean"
+        },
+        "fixedCostItems": {
+          "type": "array"
+        },
+        "variableCostItems": {
+          "type": "array"
+        },
+        "tableStart": {
+          "type": "number"
+        },
+        "tableStep": {
+          "type": "number"
+        },
+        "pointsEachSide": {
+          "type": "integer"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "savedComparison": {
+          "type": "object"
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "modelType",
+        "periodType",
+        "periodName",
+        "periodDate",
+        "currency",
+        "useItemizedFixed",
+        "useItemizedVariable",
+        "fixedCostItems",
+        "variableCostItems",
+        "pointsEachSide",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiChatThread": {
+      "title": "AiChatThread",
+      "description": "Private per-user BreakPoint AI Assistant conversation thread linked to an analysis with bounded message array and compact running summary.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "analysisId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["general", "my_data", "external"]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "summaryMessageCount": {
+          "type": "integer"
+        },
+        "messages": {
+          "type": "array"
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "mode",
+        "title",
+        "messages",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiUserMemory": {
+      "title": "AiUserMemory",
+      "description": "Private non-sensitive lasting assistant facts per user (preferred language, currency, typical product, business type).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en", "ar", "de"]
+        },
+        "preferredCurrency": {
+          "type": "string",
+          "enum": ["EGP", "USD", "SAR", "AED", "EUR", "GBP"]
+        },
+        "typicalProduct": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "businessType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScenarioSet": {
+      "title": "ScenarioSet",
+      "description": "Standalone per-user BreakPoint Plan A vs Plan B scenario comparison saved exclusively in Scenarios.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["EGP", "USD", "SAR", "AED", "EUR", "GBP"]
+        },
+        "planA": {
+          "type": "object"
+        },
+        "planB": {
+          "type": "object"
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "currency",
+        "planA",
+        "planB",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MultiProductAnalysis": {
+      "title": "MultiProductAnalysis",
+      "description": "Standalone per-user Multi-Product Break-Even basket analysis isolated from single-product analyses, History, and Scenarios.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["EGP", "USD", "SAR", "AED", "EUR", "GBP"]
+        },
+        "fixedCosts": {
+          "type": "number"
+        },
+        "products": {
+          "type": "array"
+        },
+        "results": {
+          "type": "object"
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "date",
+        "currency",
+        "fixedCosts",
+        "products",
+        "results",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and login count scoped strictly to the owning Firebase UID."
+    },
+    "/users/{userId}/analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/FinancialAnalysis" },
+      "description": "Private saved financial analyses isolated per user UID."
+    },
+    "/users/{userId}/aiChats/{chatId}": {
+      "schema": { "$ref": "#/entities/AiChatThread" },
+      "description": "Private AI Assistant chat history threads per analysis isolated per user UID."
+    },
+    "/users/{userId}/aiMemory/{memoryId}": {
+      "schema": { "$ref": "#/entities/AiUserMemory" },
+      "description": "Private non-sensitive lasting assistant preferences and facts per user UID."
+    },
+    "/users/{userId}/scenarioSets/{scenarioSetId}": {
+      "schema": { "$ref": "#/entities/ScenarioSet" },
+      "description": "Private standalone Scenario comparison sets isolated per user UID and decoupled from analyses."
+    },
+    "/users/{userId}/multiProductAnalyses/{multiProductId}": {
+      "schema": { "$ref": "#/entities/MultiProductAnalysis" },
+      "description": "Private standalone Multi-Product Break-Even basket analyses isolated per user UID and decoupled from single-product analyses, History, and Scenarios."
+    }
+  }
+}

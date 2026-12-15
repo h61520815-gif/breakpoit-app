@@ -1,0 +1,6 @@
+{
+  "name": "BreakPoint",
+  "description": "Clarity in Numbers. Confidence in Decisions. Multilingual break-even and CVP financial analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

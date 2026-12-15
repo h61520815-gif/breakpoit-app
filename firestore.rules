@@ -1,0 +1,631 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedInVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedInVerified() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'firstName', 'loginCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'firstName',
+          'loginCount',
+          'preferredLanguage',
+          'preferredCurrency',
+          'preferredTheme',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 64
+        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 1000000
+        && (!data.keys().hasAny(['preferredLanguage']) || (data.preferredLanguage is string && data.preferredLanguage in ['en', 'ar', 'de']))
+        && (!data.keys().hasAny(['preferredCurrency']) || (data.preferredCurrency is string && data.preferredCurrency in ['EGP', 'USD', 'SAR', 'AED', 'EUR', 'GBP']))
+        && (!data.keys().hasAny(['preferredTheme']) || (data.preferredTheme is string && data.preferredTheme in ['light', 'dark']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isNullableNumber(data, key) {
+      return data[key] == null || (data[key] is number && data[key] >= 0 && data[key] <= 1000000000000);
+    }
+
+    function isValidLineItemList(items) {
+      return items is list
+        && items.size() <= 200
+        && (items.size() == 0 || (items[0] is map && items[0].keys().hasOnly(['id', 'label', 'amount'])));
+    }
+
+    function isValidScenarioPlan(plan) {
+      return plan is map
+        && plan.keys().hasAll(['fixedCosts', 'sellingPricePerUnit', 'variableCostPerUnit', 'unitsSold'])
+        && plan.keys().hasOnly(['name', 'fixedCosts', 'sellingPricePerUnit', 'variableCostPerUnit', 'unitsSold'])
+        && (!plan.keys().hasAny(['name']) || (plan.name is string && plan.name.size() <= 120))
+        && isNullableNumber(plan, 'fixedCosts')
+        && isNullableNumber(plan, 'sellingPricePerUnit')
+        && isNullableNumber(plan, 'variableCostPerUnit')
+        && isNullableNumber(plan, 'unitsSold');
+    }
+
+    function isValidScenarioComparison(comp) {
+      return comp == null || (
+        comp is map
+        && comp.keys().hasAll(['planA', 'planB', 'updatedAt'])
+        && comp.keys().hasOnly(['planA', 'planB', 'updatedAt'])
+        && isValidScenarioPlan(comp.planA)
+        && isValidScenarioPlan(comp.planB)
+        && comp.updatedAt is string && comp.updatedAt.size() <= 64
+      );
+    }
+
+    function isValidScenarioSetPlan(plan) {
+      return plan is map
+        && plan.keys().hasAll(['name', 'fixedCosts', 'sellingPricePerUnit', 'variableCostPerUnit', 'unitsSold'])
+        && plan.keys().hasOnly(['name', 'fixedCosts', 'sellingPricePerUnit', 'variableCostPerUnit', 'unitsSold'])
+        && plan.name is string && plan.name.size() <= 120
+        && isNullableNumber(plan, 'fixedCosts')
+        && isNullableNumber(plan, 'sellingPricePerUnit')
+        && isNullableNumber(plan, 'variableCostPerUnit')
+        && isNullableNumber(plan, 'unitsSold');
+    }
+
+    function isValidScenarioSet(data, userId, scenarioSetId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'currency',
+          'planA',
+          'planB',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'currency',
+          'planA',
+          'planB',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == scenarioSetId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() <= 140
+        && data.currency is string && data.currency in ['EGP', 'USD', 'SAR', 'AED', 'EUR', 'GBP']
+        && isValidScenarioSetPlan(data.planA)
+        && isValidScenarioSetPlan(data.planB)
+        && (!data.keys().hasAny(['clientCreatedAt']) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 64))
+        && (!data.keys().hasAny(['clientUpdatedAt']) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMultiProductRow(row) {
+      return row is map
+        && row.keys().hasAll(['id', 'name', 'sellingPrice', 'variableCost', 'mixPct'])
+        && row.keys().hasOnly(['id', 'name', 'sellingPrice', 'variableCost', 'mixPct'])
+        && row.id is string && row.id.size() >= 1 && row.id.size() <= 64
+        && row.name is string && row.name.size() <= 120
+        && isNullableNumber(row, 'sellingPrice')
+        && isNullableNumber(row, 'variableCost')
+        && isNullableNumber(row, 'mixPct');
+    }
+
+    function isValidMultiProductList(items) {
+      return items is list
+        && items.size() >= 2
+        && items.size() <= 50
+        && isValidMultiProductRow(items[0])
+        && isValidMultiProductRow(items[1]);
+    }
+
+    function isValidMultiProductResults(res) {
+      return res == null || (
+        res is map
+        && res.keys().hasAll([
+          'wacm',
+          'bepTotalUnits',
+          'bepTotalUnitsCeil',
+          'totalBreakEvenSales',
+          'totalMixPct',
+          'products',
+          'unitsSumCheckPassed',
+          'salesSumCheckPassed'
+        ])
+        && res.keys().hasOnly([
+          'wacm',
+          'bepTotalUnits',
+          'bepTotalUnitsCeil',
+          'totalBreakEvenSales',
+          'totalMixPct',
+          'products',
+          'unitsSumCheckPassed',
+          'salesSumCheckPassed'
+        ])
+        && res.wacm is number && res.wacm > 0 && res.wacm <= 1000000000000
+        && res.bepTotalUnits is number && res.bepTotalUnits >= 0 && res.bepTotalUnits <= 1000000000000
+        && res.bepTotalUnitsCeil is int && res.bepTotalUnitsCeil >= 0 && res.bepTotalUnitsCeil <= 1000000000000
+        && res.totalBreakEvenSales is number && res.totalBreakEvenSales >= 0 && res.totalBreakEvenSales <= 1000000000000000
+        && res.totalMixPct is number && res.totalMixPct >= 0 && res.totalMixPct <= 100.02
+        && res.products is list && res.products.size() >= 2 && res.products.size() <= 50
+        && res.unitsSumCheckPassed is bool
+        && res.salesSumCheckPassed is bool
+      );
+    }
+
+    function isValidMultiProductAnalysis(data, userId, multiProductId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'date',
+          'currency',
+          'fixedCosts',
+          'products',
+          'results',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'date',
+          'currency',
+          'fixedCosts',
+          'products',
+          'results',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == multiProductId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() <= 140
+        && data.date is string && data.date.size() <= 32
+        && data.currency is string && data.currency in ['EGP', 'USD', 'SAR', 'AED', 'EUR', 'GBP']
+        && isNullableNumber(data, 'fixedCosts')
+        && isValidMultiProductList(data.products)
+        && isValidMultiProductResults(data.results)
+        && (!data.keys().hasAny(['clientCreatedAt']) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 64))
+        && (!data.keys().hasAny(['clientUpdatedAt']) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnalysis(data, userId, analysisId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'modelType',
+          'periodType',
+          'periodName',
+          'periodDate',
+          'currency',
+          'useItemizedFixed',
+          'useItemizedVariable',
+          'fixedCostItems',
+          'variableCostItems',
+          'pointsEachSide',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'modelType',
+          'analysisTab',
+          'harvardSolveFor',
+          'periodType',
+          'periodName',
+          'periodDate',
+          'periodEndDate',
+          'periodCustomLabel',
+          'currency',
+          'fixedCosts',
+          'variableCostPerUnit',
+          'sellingPricePerUnit',
+          'expectedUnitsToSell',
+          'expectedMonthlyUnits',
+          'monthlySalesRevenue',
+          'targetProfit',
+          'useItemizedFixed',
+          'useItemizedVariable',
+          'fixedCostItems',
+          'variableCostItems',
+          'tableStart',
+          'tableStep',
+          'pointsEachSide',
+          'notes',
+          'savedComparison',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == analysisId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() <= 140
+        && data.modelType is string && data.modelType in ['breakeven', 'harvard', 't5']
+        && (!data.keys().hasAny(['analysisTab']) || (data.analysisTab is string && data.analysisTab in ['required_units', 'sales_evaluation']))
+        && (!data.keys().hasAny(['harvardSolveFor']) || (data.harvardSolveFor is string && data.harvardSolveFor in ['breakeven', 'target_profit']))
+        && data.periodType is string && data.periodType in ['daily', 'monthly', 'quarterly', 'yearly', 'custom', 'month', 'quarter', 'year']
+        && data.periodName is string && data.periodName.size() <= 120
+        && data.periodDate is string && data.periodDate.size() <= 32
+        && (!data.keys().hasAny(['periodEndDate']) || (data.periodEndDate is string && data.periodEndDate.size() <= 32))
+        && (!data.keys().hasAny(['periodCustomLabel']) || (data.periodCustomLabel is string && data.periodCustomLabel.size() <= 120))
+        && data.currency is string && data.currency in ['EGP', 'USD', 'SAR', 'AED', 'EUR', 'GBP']
+        && (!data.keys().hasAny(['fixedCosts']) || isNullableNumber(data, 'fixedCosts'))
+        && (!data.keys().hasAny(['variableCostPerUnit']) || isNullableNumber(data, 'variableCostPerUnit'))
+        && (!data.keys().hasAny(['sellingPricePerUnit']) || isNullableNumber(data, 'sellingPricePerUnit'))
+        && (!data.keys().hasAny(['expectedUnitsToSell']) || isNullableNumber(data, 'expectedUnitsToSell'))
+        && (!data.keys().hasAny(['expectedMonthlyUnits']) || isNullableNumber(data, 'expectedMonthlyUnits'))
+        && (!data.keys().hasAny(['monthlySalesRevenue']) || isNullableNumber(data, 'monthlySalesRevenue'))
+        && (!data.keys().hasAny(['targetProfit']) || isNullableNumber(data, 'targetProfit'))
+        && data.useItemizedFixed is bool
+        && data.useItemizedVariable is bool
+        && isValidLineItemList(data.fixedCostItems)
+        && isValidLineItemList(data.variableCostItems)
+        && (!data.keys().hasAny(['tableStart']) || isNullableNumber(data, 'tableStart'))
+        && (!data.keys().hasAny(['tableStep']) || isNullableNumber(data, 'tableStep'))
+        && data.pointsEachSide is int && data.pointsEachSide >= 1 && data.pointsEachSide <= 25
+        && data.notes is string && data.notes.size() <= 2000
+        && (!data.keys().hasAny(['savedComparison']) || isValidScenarioComparison(data.savedComparison))
+        && (!data.keys().hasAny(['clientCreatedAt']) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 64))
+        && (!data.keys().hasAny(['clientUpdatedAt']) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiMessageList(msgs) {
+      return msgs is list
+        && msgs.size() <= 60
+        && (msgs.size() == 0 || (
+          msgs[0] is map
+          && msgs[0].keys().hasOnly([
+            'id',
+            'role',
+            'text',
+            'mode',
+            'feedback',
+            'proposedChange',
+            'missingFields',
+            'error',
+            'createdAt'
+          ])
+        ));
+    }
+
+    function isValidAiChatThread(data, userId, chatId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'mode',
+          'title',
+          'messages',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'analysisId',
+          'mode',
+          'title',
+          'summary',
+          'summaryMessageCount',
+          'messages',
+          'clientCreatedAt',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == chatId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && (!data.keys().hasAny(['analysisId']) || data.analysisId == null || (data.analysisId is string && data.analysisId.size() <= 128))
+        && data.mode is string && data.mode in ['general', 'my_data', 'external']
+        && data.title is string && data.title.size() <= 140
+        && (!data.keys().hasAny(['summary']) || data.summary == null || (data.summary is string && data.summary.size() <= 4000))
+        && (!data.keys().hasAny(['summaryMessageCount']) || (data.summaryMessageCount is int && data.summaryMessageCount >= 0 && data.summaryMessageCount <= 1000))
+        && isValidAiMessageList(data.messages)
+        && (!data.keys().hasAny(['clientCreatedAt']) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 64))
+        && (!data.keys().hasAny(['clientUpdatedAt']) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiUserMemory(data, userId, memoryId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'preferredLanguage',
+          'preferredCurrency',
+          'typicalProduct',
+          'businessType',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == memoryId && data.id == 'default' && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && (!data.keys().hasAny(['preferredLanguage']) || data.preferredLanguage == null || (data.preferredLanguage is string && data.preferredLanguage in ['en', 'ar', 'de']))
+        && (!data.keys().hasAny(['preferredCurrency']) || data.preferredCurrency == null || (data.preferredCurrency is string && data.preferredCurrency in ['EGP', 'USD', 'SAR', 'AED', 'EUR', 'GBP']))
+        && (!data.keys().hasAny(['typicalProduct']) || data.typicalProduct == null || (data.typicalProduct is string && data.typicalProduct.size() <= 120))
+        && (!data.keys().hasAny(['businessType']) || data.businessType == null || (data.businessType is string && data.businessType.size() <= 120))
+        && (!data.keys().hasAny(['clientUpdatedAt']) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'firstName',
+          'loginCount',
+          'preferredLanguage',
+          'preferredCurrency',
+          'preferredTheme',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /analyses/{analysisId} {
+        allow get: if isValidId(userId)
+          && isValidId(analysisId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(analysisId)
+          && isOwner(userId)
+          && isValidAnalysis(incoming(), userId, analysisId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(analysisId)
+          && isOwner(userId)
+          && isValidAnalysis(incoming(), userId, analysisId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'modelType',
+            'analysisTab',
+            'harvardSolveFor',
+            'periodType',
+            'periodName',
+            'periodDate',
+            'periodEndDate',
+            'periodCustomLabel',
+            'currency',
+            'fixedCosts',
+            'variableCostPerUnit',
+            'sellingPricePerUnit',
+            'expectedUnitsToSell',
+            'expectedMonthlyUnits',
+            'monthlySalesRevenue',
+            'targetProfit',
+            'useItemizedFixed',
+            'useItemizedVariable',
+            'fixedCostItems',
+            'variableCostItems',
+            'tableStart',
+            'tableStep',
+            'pointsEachSide',
+            'notes',
+            'savedComparison',
+            'clientCreatedAt',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(analysisId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+      }
+
+      match /scenarioSets/{scenarioSetId} {
+        allow get: if isValidId(userId)
+          && isValidId(scenarioSetId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(scenarioSetId)
+          && isOwner(userId)
+          && isValidScenarioSet(incoming(), userId, scenarioSetId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(scenarioSetId)
+          && isOwner(userId)
+          && isValidScenarioSet(incoming(), userId, scenarioSetId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'currency',
+            'planA',
+            'planB',
+            'clientCreatedAt',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(scenarioSetId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+      }
+
+      match /multiProductAnalyses/{multiProductId} {
+        allow get: if isValidId(userId)
+          && isValidId(multiProductId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(multiProductId)
+          && isOwner(userId)
+          && isValidMultiProductAnalysis(incoming(), userId, multiProductId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(multiProductId)
+          && isOwner(userId)
+          && isValidMultiProductAnalysis(incoming(), userId, multiProductId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'date',
+            'currency',
+            'fixedCosts',
+            'products',
+            'results',
+            'clientCreatedAt',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(multiProductId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+      }
+
+      match /aiChats/{chatId} {
+        allow get: if isValidId(userId)
+          && isValidId(chatId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(chatId)
+          && isOwner(userId)
+          && isValidAiChatThread(incoming(), userId, chatId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(chatId)
+          && isOwner(userId)
+          && isValidAiChatThread(incoming(), userId, chatId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'analysisId',
+            'mode',
+            'title',
+            'summary',
+            'summaryMessageCount',
+            'messages',
+            'clientCreatedAt',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(chatId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+      }
+
+      match /aiMemory/{memoryId} {
+        allow get: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidAiUserMemory(incoming(), userId, memoryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidAiUserMemory(incoming(), userId, memoryId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'preferredLanguage',
+            'preferredCurrency',
+            'typicalProduct',
+            'businessType',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+      }
+    }
+  }
+}
