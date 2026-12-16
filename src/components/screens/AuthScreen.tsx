@@ -8,7 +8,7 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import { ArrowLeft, Eye, EyeOff, Loader2, UserRound } from 'lucide-react';
+import { ArrowLeft, Check, Copy, ExternalLink, Eye, EyeOff, Loader2, RefreshCw, UserRound } from 'lucide-react';
 import { FormEvent, KeyboardEvent, ClipboardEvent, useEffect, useRef, useState } from 'react';
 import { auth, googleProvider } from '../../firebase';
 import { COPY } from '../../i18n/translations';
@@ -45,7 +45,99 @@ interface AuthScreenProps {
 
 const OFFICIAL_APP_HOST = 'breakpoit-app.vercel.app';
 const OFFICIAL_APP_URL = `https://${OFFICIAL_APP_HOST}/`;
+const PWA_HANDOFF_QUERY_KEY = 'auth_handoff';
+const PWA_HANDOFF_QUERY_VALUE = 'google';
+const PWA_HANDOFF_URL = `${OFFICIAL_APP_URL}?${PWA_HANDOFF_QUERY_KEY}=${PWA_HANDOFF_QUERY_VALUE}`;
+const PWA_HANDOFF_INTENT_URL = `intent://${OFFICIAL_APP_HOST}/?${PWA_HANDOFF_QUERY_KEY}=${PWA_HANDOFF_QUERY_VALUE}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(PWA_HANDOFF_URL)};end`;
+const PWA_HANDOFF_RELOAD_KEY = 'bp.pwaHandoffReloadAt';
 const IPV4_PATTERN = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+// Detect strictly Android installed PWA standalone/minimal-ui/fullscreen contexts.
+// Intentionally excludes document.referrer so links opened from apps like WhatsApp
+// into a normal Chrome Android tab keep using signInWithPopup unchanged.
+function isAndroidStandalonePwa(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (!/Android/i.test(navigator.userAgent || '')) return false;
+  const matchMedia = window.matchMedia?.bind(window);
+  if (!matchMedia) return false;
+  return (
+    matchMedia('(display-mode: standalone)').matches ||
+    matchMedia('(display-mode: fullscreen)').matches ||
+    matchMedia('(display-mode: minimal-ui)').matches
+  );
+}
+
+// Read-only check against Firebase's shared IndexedDB without creating a second Auth instance
+// or creating an empty database if none exists yet.
+async function hasPersistedFirebaseAuthUser(apiKey: string | undefined): Promise<boolean> {
+  if (!apiKey || typeof indexedDB === 'undefined') return false;
+  const dbName = 'firebaseLocalStorageDb';
+  const expectedPrefix = `firebase:authUser:${apiKey}:`;
+  try {
+    if (typeof indexedDB.databases === 'function') {
+      const list = await indexedDB.databases();
+      if (!list.some((item) => item?.name === dbName)) {
+        return false;
+      }
+    }
+  } catch {
+    // Proceed with guarded open below if databases() is unavailable.
+  }
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(value);
+      }
+    };
+    const timer = window.setTimeout(() => finish(false), 1_000);
+    try {
+      const req = indexedDB.open(dbName);
+      req.onupgradeneeded = () => {
+        try {
+          req.transaction?.abort();
+        } catch {
+          // Ignore abort errors.
+        }
+        finish(false);
+      };
+      req.onerror = () => finish(false);
+      req.onsuccess = () => {
+        const idb = req.result;
+        try {
+          if (!idb.objectStoreNames.contains('firebaseLocalStorage')) {
+            idb.close();
+            finish(false);
+            return;
+          }
+          const tx = idb.transaction('firebaseLocalStorage', 'readonly');
+          const store = tx.objectStore('firebaseLocalStorage');
+          const keysReq = store.getAllKeys();
+          keysReq.onsuccess = () => {
+            const keys = Array.isArray(keysReq.result) ? keysReq.result : [];
+            const found = keys.some(
+              (key) => typeof key === 'string' && key.startsWith(expectedPrefix),
+            );
+            idb.close();
+            finish(found);
+          };
+          keysReq.onerror = () => {
+            idb.close();
+            finish(false);
+          };
+        } catch {
+          idb.close();
+          finish(false);
+        }
+      };
+    } catch {
+      finish(false);
+    }
+  });
+}
 
 // TEMPORARY: diagnostic types and logger to capture real Google sign-in failure stage/code
 // without logging any secrets, API keys, tokens, emails, display names, or UIDs.
@@ -58,7 +150,10 @@ type GoogleAuthStage =
   | 'hydrate_start'
   | 'hydrate_done'
   | 'timeout_10s'
-  | 'cancelled';
+  | 'cancelled'
+  | 'pwa_handoff_prompt'
+  | 'pwa_handoff_open'
+  | 'pwa_handoff_sync';
 
 interface GoogleAuthDiagnostic {
   stage: GoogleAuthStage;
@@ -189,6 +284,12 @@ export function AuthScreen({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showOfficialLink, setShowOfficialLink] = useState(false);
   const [authDiagnostic, setAuthDiagnostic] = useState<GoogleAuthDiagnostic | null>(null);
+  const [showPwaChromeHandoff, setShowPwaChromeHandoff] = useState(false);
+  const [pwaHandoffStarted, setPwaHandoffStarted] = useState(false);
+  const [pwaCheckingSession, setPwaCheckingSession] = useState(false);
+  const [pwaSessionNotFound, setPwaSessionNotFound] = useState(false);
+  const [handoffLinkCopied, setHandoffLinkCopied] = useState(false);
+  const [fromPwaHandoffHint, setFromPwaHandoffHint] = useState(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
   const [lockedOut, setLockedOut] = useState(false);
@@ -200,6 +301,8 @@ export function AuthScreen({
   const googleAttemptIdRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
   const domainAuthStatusRef = useRef<'unknown' | 'authorized' | 'unauthorized'>('unknown');
+  const pwaCheckInFlightRef = useRef<boolean>(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   // Sync external initialStep changes (e.g., restored cookie session needing name)
   useEffect(() => {
@@ -239,6 +342,29 @@ export function AuthScreen({
       setAuthDiagnostic(null);
     }
   }, [errorMsg]);
+
+  // Handle ?auth_handoff=google query flag cleanly in both Chrome (show return hint)
+  // and Android standalone PWA (if the OS routed the intent back into the PWA, show copy fallback).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get(PWA_HANDOFF_QUERY_KEY) !== PWA_HANDOFF_QUERY_VALUE) {
+        return;
+      }
+      url.searchParams.delete(PWA_HANDOFF_QUERY_KEY);
+      const cleaned = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(window.history.state, '', cleaned || '/');
+      if (isAndroidStandalonePwa()) {
+        setShowPwaChromeHandoff(true);
+        setPwaHandoffStarted(true);
+      } else {
+        setFromPwaHandoffHint(true);
+      }
+    } catch {
+      // Ignore malformed URLs or restricted history API.
+    }
+  }, []);
 
   const requestOtpForEmail = async (targetEmail: string, isResend: boolean) => {
     setSubmitting(true);
@@ -323,6 +449,8 @@ export function AuthScreen({
     e.preventDefault();
     setShowOfficialLink(false);
     setAuthDiagnostic(null);
+    setShowPwaChromeHandoff(false);
+    setPwaSessionNotFound(false);
     const cleanEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       setErrorMsg(t.errInvalidEmail);
@@ -375,6 +503,8 @@ export function AuthScreen({
   const handleForgotPassword = async () => {
     setShowOfficialLink(false);
     setAuthDiagnostic(null);
+    setShowPwaChromeHandoff(false);
+    setPwaSessionNotFound(false);
     const cleanEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       setErrorMsg(t.errInvalidEmail);
@@ -584,6 +714,10 @@ export function AuthScreen({
     return () => {
       isMountedRef.current = false;
       clearGooglePopupTimer();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
       window.removeEventListener('pageshow', handlePageShow);
     };
   }, []);
@@ -656,6 +790,150 @@ export function AuthScreen({
     setErrorMsg(t.errGoogleUnauthorizedDomain.replace('{host}', currentHost));
   };
 
+  const checkPwaSyncedSession = async (showNotFound: boolean) => {
+    if (pwaCheckInFlightRef.current || !isMountedRef.current) return;
+    pwaCheckInFlightRef.current = true;
+    setPwaCheckingSession(true);
+    setPwaSessionNotFound(false);
+    try {
+      await auth.authStateReady();
+      let candidate = auth.currentUser;
+      if (!candidate) {
+        // Give the existing auth instance's IndexedDB poller (800ms) up to ~1.8s to surface
+        // a newly persisted session written from a Chrome Android tab.
+        for (let i = 0; i < 6 && !candidate && isMountedRef.current; i++) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+          candidate = auth.currentUser;
+        }
+      }
+      if (!isMountedRef.current) return;
+      if (candidate) {
+        if (!candidate.emailVerified && !candidate.providerData.some((p) => p.providerId === 'password')) {
+          await signOut(auth);
+          if (isMountedRef.current) {
+            setAuthDiagnostic({
+              stage: 'pwa_handoff_sync',
+              code: 'auth/email-not-verified',
+              host: getCurrentHost(),
+            });
+            setErrorMsg(t.errGoogleEmailUnverified);
+          }
+          return;
+        }
+        logGoogleAuthDiag('info', 'pwa_handoff_sync', {
+          code: 'session-found',
+          domainStatus: domainAuthStatusRef.current,
+        });
+        await onGoogleAuthenticated(candidate);
+        return;
+      }
+
+      // If Android throttled background polling, check read-only whether Chrome persisted
+      // a Firebase auth record for this API key and reload once (rate-limited to avoid loops).
+      const hasPersisted = await hasPersistedFirebaseAuthUser(auth.config.apiKey);
+      if (!isMountedRef.current) return;
+      if (hasPersisted) {
+        let canReload = true;
+        try {
+          const lastReload = Number(sessionStorage.getItem(PWA_HANDOFF_RELOAD_KEY) || '0');
+          if (Number.isFinite(lastReload) && Date.now() - lastReload < 15_000) {
+            canReload = false;
+          } else {
+            sessionStorage.setItem(PWA_HANDOFF_RELOAD_KEY, String(Date.now()));
+          }
+        } catch {
+          // Ignore storage restrictions.
+        }
+        if (canReload) {
+          logGoogleAuthDiag('info', 'pwa_handoff_sync', {
+            code: 'persisted-user-reload',
+            domainStatus: domainAuthStatusRef.current,
+          });
+          window.location.reload();
+          return;
+        }
+      }
+
+      logGoogleAuthDiag('info', 'pwa_handoff_sync', {
+        code: 'no-session',
+        domainStatus: domainAuthStatusRef.current,
+      });
+      if (showNotFound) {
+        setPwaSessionNotFound(true);
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '').trim()
+          : '';
+      const diagCode = code || (err instanceof Error && err.name ? err.name : 'unknown');
+      logGoogleAuthDiag('error', 'pwa_handoff_sync', {
+        code: diagCode,
+        domainStatus: domainAuthStatusRef.current,
+      });
+      setAuthDiagnostic({
+        stage: 'pwa_handoff_sync',
+        code: diagCode,
+        host: getCurrentHost(),
+      });
+      setErrorMsg(t.errGoogleFailed);
+    } finally {
+      pwaCheckInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setPwaCheckingSession(false);
+      }
+    }
+  };
+
+  // Re-check the shared Chrome/PWA IndexedDB session only when returning after a user-initiated handoff.
+  useEffect(() => {
+    if (!showPwaChromeHandoff || !pwaHandoffStarted) return;
+    const handleReturn = () => {
+      if (document.visibilityState === 'visible') {
+        void checkPwaSyncedSession(false);
+      }
+    };
+    const handleFocus = () => {
+      void checkPwaSyncedSession(false);
+    };
+    const handlePageShowReturn = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void checkPwaSyncedSession(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleReturn);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('pageshow', handlePageShowReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', handleReturn);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pageshow', handlePageShowReturn);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPwaChromeHandoff, pwaHandoffStarted]);
+
+  const handleCopyHandoffLink = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) return;
+      await navigator.clipboard.writeText(PWA_HANDOFF_URL);
+      if (!isMountedRef.current) return;
+      setHandoffLinkCopied(true);
+      setPwaHandoffStarted(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (isMountedRef.current) {
+          setHandoffLinkCopied(false);
+        }
+      }, 2_500);
+    } catch {
+      // Selectable URL remains visible in the card if clipboard access is denied.
+    }
+  };
+
   const handleGoogleClick = async () => {
     let activeStage: GoogleAuthStage = 'click';
     if (domainAuthStatusRef.current === 'unauthorized') {
@@ -665,6 +943,19 @@ export function AuthScreen({
       });
       setInfoMsg(null);
       reportUnauthorizedDomain('click');
+      return;
+    }
+
+    if (isAndroidStandalonePwa()) {
+      logGoogleAuthDiag('info', 'pwa_handoff_prompt', {
+        domainStatus: domainAuthStatusRef.current,
+      });
+      setErrorMsg(null);
+      setInfoMsg(null);
+      setShowOfficialLink(false);
+      setAuthDiagnostic(null);
+      setPwaSessionNotFound(false);
+      setShowPwaChromeHandoff(true);
       return;
     }
 
@@ -1122,6 +1413,12 @@ export function AuthScreen({
               </div>
 
               <div className="space-y-2.5">
+                {fromPwaHandoffHint && !errorMsg && (
+                  <p className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-input)] px-3.5 py-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                    {t.pwaChromeReturnHint}
+                  </p>
+                )}
+
                 <button
                   type="button"
                   disabled={submitting || googleBusy || resetBusy}
@@ -1135,6 +1432,84 @@ export function AuthScreen({
                   )}
                   <span>{t.continueWithGoogle}</span>
                 </button>
+
+                {showPwaChromeHandoff && (
+                  <div className="space-y-2.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] p-3.5 text-[12.5px]">
+                    <div className="space-y-1">
+                      <p className="font-semibold text-[var(--text-primary)]">
+                        {t.pwaGoogleHandoffTitle}
+                      </p>
+                      <p className="leading-relaxed text-[var(--text-secondary)]">
+                        {t.pwaGoogleHandoffDesc}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <a
+                        href={PWA_HANDOFF_INTENT_URL}
+                        rel="noopener noreferrer"
+                        onClick={() => {
+                          logGoogleAuthDiag('info', 'pwa_handoff_open', {
+                            domainStatus: domainAuthStatusRef.current,
+                          });
+                          setPwaHandoffStarted(true);
+                          setPwaSessionNotFound(false);
+                        }}
+                        className="liquid-glass-btn flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl px-3 text-[13px] font-semibold text-white"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t.pwaOpenInChrome}</span>
+                      </a>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyHandoffLink()}
+                        className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[13px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[#B6E21E]"
+                      >
+                        {handoffLinkCopied ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#B6E21E]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{handoffLinkCopied ? t.pwaLinkCopied : t.pwaCopyLink}</span>
+                      </button>
+                    </div>
+
+                    <p
+                      dir="ltr"
+                      className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px] break-all text-[var(--text-secondary)] select-all"
+                    >
+                      {OFFICIAL_APP_URL}
+                    </p>
+
+                    <p className="text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                      {t.pwaCopyFallbackHint}
+                    </p>
+
+                    <button
+                      type="button"
+                      disabled={pwaCheckingSession}
+                      onClick={() => void checkPwaSyncedSession(true)}
+                      className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-transparent px-3 text-[12px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface)] disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 shrink-0 ${pwaCheckingSession ? 'animate-spin' : ''}`}
+                      />
+                      <span>
+                        {pwaCheckingSession ? t.pwaCheckingSignIn : t.pwaCheckSignIn}
+                      </span>
+                    </button>
+
+                    {pwaSessionNotFound && !pwaCheckingSession && (
+                      <p
+                        role="alert"
+                        className="rounded-xl bg-[var(--semantic-loss-soft)] px-3 py-2 text-[12px] leading-relaxed font-medium text-[#E5484D]"
+                      >
+                        {t.pwaSessionNotFound}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <button
                   type="button"
