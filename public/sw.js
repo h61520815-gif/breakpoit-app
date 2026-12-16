@@ -103,9 +103,10 @@ self.addEventListener('fetch', (event) => {
   // Only intercept same-origin requests beyond Google Fonts.
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API routes, the service worker itself, or Vite dev internals.
+  // Never cache API routes, Firebase auth handlers, the service worker itself, or Vite dev internals.
   if (
     url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/__/auth/') ||
     url.pathname === '/sw.js' ||
     url.pathname.startsWith('/@vite/') ||
     url.pathname.startsWith('/@react-refresh') ||

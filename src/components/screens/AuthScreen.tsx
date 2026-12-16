@@ -4,12 +4,19 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
 } from 'firebase/auth';
 import { ArrowLeft, Eye, EyeOff, Loader2, UserRound } from 'lucide-react';
 import { FormEvent, KeyboardEvent, ClipboardEvent, useEffect, useRef, useState } from 'react';
-import { auth, googleProvider } from '../../firebase';
+import {
+  auth,
+  clearGoogleRedirectPending,
+  googleProvider,
+  markGoogleRedirectPending,
+  shouldUseGoogleRedirect,
+} from '../../firebase';
 import { COPY } from '../../i18n/translations';
 import { Language } from '../../utils/formatters';
 import { BreakPointLogo } from '../BreakPointLogo';
@@ -40,6 +47,8 @@ interface AuthScreenProps {
   onPrepareSignupName?: (firstName: string | null) => void;
   onContinueAsGuest: () => void;
   onCancelPendingName?: () => void;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
 }
 
 function GoogleGIcon() {
@@ -76,6 +85,8 @@ export function AuthScreen({
   onPrepareSignupName,
   onContinueAsGuest,
   onCancelPendingName,
+  externalError = null,
+  onClearExternalError,
 }: AuthScreenProps) {
   const t = COPY[language].auth;
   const brand = COPY[language].brand;
@@ -236,6 +247,7 @@ export function AuthScreen({
     setEmail(cleanEmail);
     setSubmitting(true);
     setErrorMsg(null);
+    onClearExternalError?.();
     setInfoMsg(null);
     try {
       if (passwordMode === 'signup') {
@@ -275,6 +287,7 @@ export function AuthScreen({
     }
     setResetBusy(true);
     setErrorMsg(null);
+    onClearExternalError?.();
     setInfoMsg(null);
     try {
       await sendPasswordResetEmail(auth, cleanEmail);
@@ -456,11 +469,36 @@ export function AuthScreen({
     }
   };
 
+  // Reset spinner if the user returns via browser back button (bfcache) from redirect
+  useEffect(() => {
+    const handlePageShow = () => {
+      if (!auth.currentUser) {
+        setGoogleBusy(false);
+        clearGoogleRedirectPending();
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
+
+  const visibleError = errorMsg || externalError;
+  const clearAllErrors = () => {
+    if (errorMsg) setErrorMsg(null);
+    if (externalError) onClearExternalError?.();
+  };
+
   const handleGoogleClick = async () => {
     setGoogleBusy(true);
-    setErrorMsg(null);
+    clearAllErrors();
     setInfoMsg(null);
+    let redirecting = false;
     try {
+      if (shouldUseGoogleRedirect()) {
+        redirecting = true;
+        markGoogleRedirectPending();
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       const credential = await signInWithPopup(auth, googleProvider);
       if (!credential.user.emailVerified) {
         await signOut(auth);
@@ -469,6 +507,8 @@ export function AuthScreen({
       }
       await onGoogleAuthenticated(credential.user);
     } catch (err) {
+      redirecting = false;
+      clearGoogleRedirectPending();
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code ?? '')
@@ -484,14 +524,18 @@ export function AuthScreen({
       } else if (
         code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/unauthorized-domain'
+        code === 'auth/unauthorized-domain' ||
+        code === 'auth/web-storage-unsupported' ||
+        code === 'auth/missing-initial-state'
       ) {
         setErrorMsg(t.errGoogleUnsupported);
       } else {
         setErrorMsg(t.errGoogleFailed);
       }
     } finally {
-      setGoogleBusy(false);
+      if (!redirecting) {
+        setGoogleBusy(false);
+      }
     }
   };
 
@@ -592,7 +636,7 @@ export function AuthScreen({
                   disabled={submitting || googleBusy || resetBusy}
                   onClick={() => {
                     setPasswordMode('signin');
-                    setErrorMsg(null);
+                    clearAllErrors();
                     setInfoMsg(null);
                   }}
                   className={`min-h-[38px] rounded-[14px] text-[13px] font-semibold transition-colors ${
@@ -608,7 +652,7 @@ export function AuthScreen({
                   disabled={submitting || googleBusy || resetBusy}
                   onClick={() => {
                     setPasswordMode('signup');
-                    setErrorMsg(null);
+                    clearAllErrors();
                     setInfoMsg(null);
                   }}
                   className={`min-h-[38px] rounded-[14px] text-[13px] font-semibold transition-colors ${
@@ -638,7 +682,7 @@ export function AuthScreen({
                       value={firstName}
                       onChange={(e) => {
                         setFirstName(e.target.value);
-                        if (errorMsg) setErrorMsg(null);
+                        clearAllErrors();
                       }}
                       placeholder={t.firstNamePlaceholder}
                       className="mt-0.5 min-h-[42px] w-full bg-transparent text-[16px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
@@ -661,7 +705,7 @@ export function AuthScreen({
                     value={email}
                     onChange={(e) => {
                       setEmail(e.target.value);
-                      if (errorMsg) setErrorMsg(null);
+                      clearAllErrors();
                       if (infoMsg) setInfoMsg(null);
                     }}
                     placeholder={t.emailPlaceholder}
@@ -689,7 +733,7 @@ export function AuthScreen({
                       value={password}
                       onChange={(e) => {
                         setPassword(e.target.value);
-                        if (errorMsg) setErrorMsg(null);
+                        clearAllErrors();
                       }}
                       placeholder={
                         passwordMode === 'signup'
@@ -729,7 +773,7 @@ export function AuthScreen({
                         disabled={submitting || googleBusy || resetBusy}
                         onClick={() => {
                           setStep('otp-email');
-                          setErrorMsg(null);
+                          clearAllErrors();
                           setInfoMsg(null);
                         }}
                         className="font-medium text-[var(--text-muted)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline disabled:opacity-50"
@@ -744,16 +788,16 @@ export function AuthScreen({
                   )}
                 </div>
 
-                {errorMsg && (
+                {visibleError && (
                   <p
                     role="alert"
                     className="rounded-xl bg-[var(--semantic-loss-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[#E5484D]"
                   >
-                    {errorMsg}
+                    {visibleError}
                   </p>
                 )}
 
-                {infoMsg && !errorMsg && (
+                {infoMsg && !visibleError && (
                   <p className="rounded-xl bg-[var(--accent-lime-soft)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--text-primary)]">
                     {infoMsg}
                   </p>

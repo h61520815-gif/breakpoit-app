@@ -57,6 +57,82 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+const GOOGLE_REDIRECT_PENDING_KEY = 'bp.googleRedirectPending.v1';
+
+/**
+ * Returns true on mobile devices and embedded WebViews where popup OAuth fails,
+ * and false on desktop browsers (Windows/macOS/Linux) so signInWithPopup is used.
+ */
+export function shouldUseGoogleRedirect(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false;
+  }
+  const ua = navigator.userAgent || '';
+  const isMobileUa =
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(
+      ua,
+    );
+  const isIpadOsDesktopUa =
+    navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+  const isAndroidWebView =
+    /\bwv\b/i.test(ua) ||
+    /WebView/i.test(ua) ||
+    (/Android/i.test(ua) && /Version\/[\d.]+/i.test(ua));
+  const isIosWebView =
+    /(iPhone|iPod|iPad).*AppleWebKit(?!.*Safari)/i.test(ua);
+  const isInAppBrowser =
+    /FBAN|FBAV|Instagram|Line\/|MicroMessenger|Twitter|Snapchat|LinkedInApp|TikTok|WhatsApp/i.test(
+      ua,
+    );
+  const win = window as unknown as Record<string, unknown>;
+  const hasNativeBridge = Boolean(
+    win.ReactNativeWebView || win.Capacitor || win.cordova || win.Android,
+  );
+
+  return (
+    isMobileUa ||
+    isIpadOsDesktopUa ||
+    isAndroidWebView ||
+    isIosWebView ||
+    isInAppBrowser ||
+    hasNativeBridge
+  );
+}
+
+export function markGoogleRedirectPending(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, String(Date.now()));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export function isGoogleRedirectPending(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || Date.now() - ts > 10 * 60 * 1000) {
+      sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearGoogleRedirectPending(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore storage failures
+  }
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     void enableNetwork(db).catch(() => {});
