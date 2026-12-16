@@ -3256,10 +3256,48 @@ async function startServer() {
         }
       });
     }
+    app.use((req, res, next) => {
+      if (req.path === '/sw.js') {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Service-Worker-Allowed', '/');
+      } else if (
+        req.path === '/manifest.json' ||
+        req.path === '/manifest.webmanifest'
+      ) {
+        res.setHeader(
+          'Content-Type',
+          'application/manifest+json; charset=utf-8',
+        );
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+      next();
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === 'sw.js') {
+            res.setHeader(
+              'Cache-Control',
+              'no-cache, no-store, must-revalidate',
+            );
+            res.setHeader('Service-Worker-Allowed', '/');
+          } else if (
+            base === 'manifest.json' ||
+            base === 'manifest.webmanifest'
+          ) {
+            res.setHeader(
+              'Content-Type',
+              'application/manifest+json; charset=utf-8',
+            );
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });

@@ -1,5 +1,48 @@
-<svg width="256" height="256" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="#050507"/>
-  <path d="M23 13.5C23 12.6716 23.6716 12 24.5 12H36.5C43.8 12 48.5 15.9 48.5 21.8C48.5 25.5 46.2 28.5 42.5 29.8C47.0 31.0 49.8 34.5 49.8 39.4C49.8 46.1 44.5 50.5 36.8 50.5H24.5C23.6716 50.5 23 49.8284 23 49V13.5ZM31 27.3H35.9C39.1 27.3 41.0 25.6 41.0 22.8C41.0 20.0 39.1 18.4 35.9 18.4H31V27.3ZM31 44.1H36.4C40.0 44.1 42.1 42.2 42.1 39.0C42.1 35.8 40.0 33.9 36.4 33.9H31V44.1Z" fill="#FFFFFF"/>
-  <circle cx="14.5" cy="45.5" r="5.5" fill="#B6E21E"/>
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17191F" />
+      <stop offset="50%" stop-color="#0A0B0E" />
+      <stop offset="100%" stop-color="#050507" />
+    </linearGradient>
+    <radialGradient id="sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(168 112) rotate(42) scale(340 240)">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14" />
+      <stop offset="60%" stop-color="#FFFFFF" stop-opacity="0.02" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="orbGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(128 360) scale(76)">
+      <stop offset="0%" stop-color="#B6E21E" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#B6E21E" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="orb" x1="100" y1="330" x2="156" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D4F64D" />
+      <stop offset="100%" stop-color="#8EC00E" />
+    </linearGradient>
+    <linearGradient id="letter" x1="192" y1="96" x2="392" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#DCE1E8" />
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="16" y="16" width="480" height="480" rx="112" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tileClip)">
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)" />
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#sheen)" />
+
+    <path d="M56 416L196 306L304 238L456 124" stroke="#B6E21E" stroke-opacity="0.22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M56 340L456 276" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="8" stroke-linecap="round" />
+
+    <circle cx="128" cy="360" r="76" fill="url(#orbGlow)" />
+
+    <path
+      d="M188 112C188 105.373 193.373 100 200 100H294C350.8 100 388 130.4 388 176.8C388 205.8 369.8 229.4 340.6 239.6C376.4 249.2 399 276.6 399 315.4C399 368.4 356.8 404 296.4 404H200C193.373 404 188 398.627 188 392V112ZM251 220.4H289.2C314.8 220.4 329.8 207.2 329.8 184.8C329.8 162.8 314.8 150.2 289.2 150.2H251V220.4ZM251 353.8H293.2C321.8 353.8 338.6 338.8 338.6 313.2C338.6 288 321.8 273 293.2 273H251V353.8Z"
+      fill="url(#letter)"
+    />
+
+    <circle cx="128" cy="360" r="38" fill="url(#orb)" />
+  </g>
+
+  <rect x="18" y="18" width="476" height="476" rx="110" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="4" />
 </svg>
