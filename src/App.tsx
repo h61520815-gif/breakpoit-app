@@ -65,12 +65,7 @@ import {
   clonePlan,
   normalizeScenarioSetRecord,
 } from './engines/scenarioComparison';
-import {
-  auth,
-  clearGoogleRedirectPending,
-  consumeGoogleRedirectResult,
-  isGoogleRedirectPending,
-} from './firebase';
+import { auth } from './firebase';
 import {
   COPY,
   createEmptyDraft,
@@ -640,7 +635,7 @@ export default function App() {
     parseShareFromLocation(),
   );
   const [showSplash, setShowSplash] = useState(
-    () => !parseShareFromLocation() && !isGoogleRedirectPending(),
+    () => !parseShareFromLocation(),
   );
   const [language, setLanguage] = useState<Language>(readLanguage);
   const [theme, setTheme] = useState<ThemeMode>(readTheme);
@@ -649,10 +644,6 @@ export default function App() {
   // Auth & User-Isolated Session State
   const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
   const [firebaseReady, setFirebaseReady] = useState(false);
-  const [redirectChecked, setRedirectChecked] = useState(false);
-  const [redirectAuthError, setRedirectAuthError] = useState<
-    'failed' | 'unsupported' | 'unverified' | null
-  >(null);
   const [otpCookieReady, setOtpCookieReady] = useState(false);
   const [guestChecked, setGuestChecked] = useState(false);
   const pendingSignupNameRef = useRef<string | null>(null);
@@ -836,19 +827,11 @@ export default function App() {
     [],
   );
 
-  const hasInitializedRouteRef = useRef(false);
-
-  // Initialize base route state (after any Google redirect resolves so hash/state aren't clobbered)
+  // Initialize base route state
   useEffect(() => {
-    if (
-      hasInitializedRouteRef.current ||
-      !redirectChecked ||
-      typeof window === 'undefined' ||
-      parseShareFromLocation()
-    ) {
+    if (typeof window === 'undefined' || parseShareFromLocation()) {
       return;
     }
-    hasInitializedRouteRef.current = true;
     const existing = window.history.state as {
       bpScreen?: ActiveScreen;
       bpStep?: AnalysisStep;
@@ -890,7 +873,7 @@ export default function App() {
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [redirectChecked]);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1479,7 +1462,7 @@ export default function App() {
     [],
   );
 
-  // Listen to Firebase Auth state & resolve any pending Google signInWithRedirect result
+  // Listen to Firebase Auth state
   useEffect(() => {
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -1492,76 +1475,8 @@ export default function App() {
       }
     });
 
-    const wasPending = isGoogleRedirectPending();
-    const isOffline =
-      typeof navigator !== 'undefined' && navigator.onLine === false;
-    let redirectTimeoutId: number | null = null;
-
-    if (isOffline && !wasPending) {
-      setRedirectChecked(true);
-    } else {
-      // Prevent hanging on the loading gate if a strict WebView stalls Firebase's redirect iframe
-      redirectTimeoutId = window.setTimeout(
-        () => {
-          if (active) setRedirectChecked(true);
-        },
-        wasPending ? 6000 : 2500,
-      );
-
-      consumeGoogleRedirectResult()
-        .then(async (result) => {
-          clearGoogleRedirectPending();
-          if (!active || !result?.user) return;
-          if (!result.user.emailVerified) {
-            await signOut(auth);
-            if (active) setRedirectAuthError('unverified');
-            return;
-          }
-          await hydrateGoogleUser(result.user);
-          if (active) {
-            setRedirectAuthError(null);
-            setActiveScreen('home');
-          }
-        })
-        .catch((err) => {
-          clearGoogleRedirectPending();
-          if (!active) return;
-          const code =
-            typeof err === 'object' && err !== null && 'code' in err
-              ? String((err as { code?: unknown }).code ?? '')
-              : '';
-          if (
-            code === 'auth/no-auth-event' ||
-            code === 'auth/cancelled-popup-request' ||
-            (code === 'auth/network-request-failed' && !wasPending)
-          ) {
-            return;
-          }
-          if (
-            code === 'auth/operation-not-supported-in-this-environment' ||
-            code === 'auth/unauthorized-domain' ||
-            code === 'auth/web-storage-unsupported' ||
-            code === 'auth/missing-initial-state' ||
-            code === 'auth/popup-blocked'
-          ) {
-            setRedirectAuthError('unsupported');
-          } else {
-            setRedirectAuthError('failed');
-          }
-        })
-        .finally(() => {
-          if (redirectTimeoutId !== null) {
-            window.clearTimeout(redirectTimeoutId);
-          }
-          if (active) setRedirectChecked(true);
-        });
-    }
-
     return () => {
       active = false;
-      if (redirectTimeoutId !== null) {
-        window.clearTimeout(redirectTimeoutId);
-      }
       unsubscribe();
     };
   }, [hydrateGoogleUser]);
@@ -1615,7 +1530,7 @@ export default function App() {
 
   // Restore local Guest session if neither Firebase nor OTP restored an account
   useEffect(() => {
-    if (!firebaseReady || !redirectChecked || !otpCookieReady || guestChecked) {
+    if (!firebaseReady || !otpCookieReady || guestChecked) {
       return;
     }
     if (!authSession && !auth.currentUser) {
@@ -1627,7 +1542,6 @@ export default function App() {
     setGuestChecked(true);
   }, [
     firebaseReady,
-    redirectChecked,
     otpCookieReady,
     guestChecked,
     authSession,
@@ -1939,7 +1853,6 @@ export default function App() {
   };
 
   const handleContinueAsGuest = () => {
-    setRedirectAuthError(null);
     const saved = readGuestSession();
     hydrateGuestUser(saved?.firstName ?? '');
     setGuestChecked(true);
@@ -3086,16 +2999,7 @@ export default function App() {
     );
   }
 
-  const authReady =
-    firebaseReady && redirectChecked && otpCookieReady && guestChecked;
-  const redirectErrorText =
-    redirectAuthError === 'unverified'
-      ? COPY[language].auth.errGoogleEmailUnverified
-      : redirectAuthError === 'unsupported'
-        ? COPY[language].auth.errGoogleUnsupported
-        : redirectAuthError === 'failed'
-          ? COPY[language].auth.errGoogleFailed
-          : null;
+  const authReady = firebaseReady && otpCookieReady && guestChecked;
   const userName =
     authSession?.mode === 'guest'
       ? authSession.firstName.trim() || COPY[language].auth.guestDefaultName
@@ -3156,8 +3060,6 @@ export default function App() {
             pendingSignupNameRef.current = name;
           }}
           onContinueAsGuest={handleContinueAsGuest}
-          externalError={redirectErrorText}
-          onClearExternalError={() => setRedirectAuthError(null)}
           onCancelPendingName={
             authSession?.needsName ? () => void handleSignOut() : undefined
           }
