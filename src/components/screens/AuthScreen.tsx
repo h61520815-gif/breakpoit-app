@@ -47,6 +47,61 @@ const OFFICIAL_APP_HOST = 'breakpoit-app.vercel.app';
 const OFFICIAL_APP_URL = `https://${OFFICIAL_APP_HOST}/`;
 const IPV4_PATTERN = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
+// TEMPORARY: diagnostic types and logger to capture real Google sign-in failure stage/code
+// without logging any secrets, API keys, tokens, emails, display names, or UIDs.
+type GoogleAuthStage =
+  | 'mount_domain_check'
+  | 'click'
+  | 'popup_start'
+  | 'popup_resolved'
+  | 'email_unverified'
+  | 'hydrate_start'
+  | 'hydrate_done'
+  | 'timeout_10s'
+  | 'cancelled';
+
+interface GoogleAuthDiagnostic {
+  stage: GoogleAuthStage;
+  code: string;
+  host: string;
+}
+
+function getCurrentHost(): string {
+  if (typeof window === 'undefined') return 'unknown';
+  return window.location.host || window.location.hostname || 'unknown';
+}
+
+function logGoogleAuthDiag(
+  level: 'info' | 'warn' | 'error',
+  stage: GoogleAuthStage,
+  details?: {
+    code?: string;
+    domainStatus?: 'unknown' | 'authorized' | 'unauthorized';
+    httpStatus?: number;
+  },
+) {
+  try {
+    const payload = {
+      stage,
+      origin: typeof window !== 'undefined' ? window.location.origin : 'unknown',
+      authDomain: auth.config.authDomain ?? 'unknown',
+      online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      ...(details?.domainStatus ? { domainStatus: details.domainStatus } : {}),
+      ...(details?.httpStatus !== undefined ? { httpStatus: details.httpStatus } : {}),
+      ...(details?.code ? { code: details.code } : {}),
+    };
+    if (level === 'error') {
+      console.error('[BreakPoint Auth]', payload);
+    } else if (level === 'warn') {
+      console.warn('[BreakPoint Auth]', payload);
+    } else {
+      console.info('[BreakPoint Auth]', payload);
+    }
+  } catch {
+    // Never let diagnostic logging interrupt sign-in.
+  }
+}
+
 function isUrlInAuthorizedDomains(domains: string[], urlStr: string): boolean {
   try {
     const parsed = new URL(urlStr);
@@ -133,6 +188,7 @@ export function AuthScreen({
   const [googleBusy, setGoogleBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showOfficialLink, setShowOfficialLink] = useState(false);
+  const [authDiagnostic, setAuthDiagnostic] = useState<GoogleAuthDiagnostic | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
   const [lockedOut, setLockedOut] = useState(false);
@@ -175,6 +231,14 @@ export function AuthScreen({
       return () => window.clearTimeout(id);
     }
   }, [step]);
+
+  // Clear Google-specific helper link and temporary diagnostic info whenever the alert clears
+  useEffect(() => {
+    if (!errorMsg) {
+      setShowOfficialLink(false);
+      setAuthDiagnostic(null);
+    }
+  }, [errorMsg]);
 
   const requestOtpForEmail = async (targetEmail: string, isResend: boolean) => {
     setSubmitting(true);
@@ -258,6 +322,7 @@ export function AuthScreen({
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setShowOfficialLink(false);
+    setAuthDiagnostic(null);
     const cleanEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       setErrorMsg(t.errInvalidEmail);
@@ -309,6 +374,7 @@ export function AuthScreen({
 
   const handleForgotPassword = async () => {
     setShowOfficialLink(false);
+    setAuthDiagnostic(null);
     const cleanEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       setErrorMsg(t.errInvalidEmail);
@@ -528,44 +594,77 @@ export function AuthScreen({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const apiKey = auth.config.apiKey;
-    if (!apiKey) return;
+    if (!apiKey) {
+      logGoogleAuthDiag('warn', 'mount_domain_check', {
+        code: 'missing-api-key',
+        domainStatus: 'unknown',
+      });
+      return;
+    }
     const controller = new AbortController();
     fetch(
       `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(apiKey)}`,
       { signal: controller.signal },
     )
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        if (!res.ok) {
+          logGoogleAuthDiag('warn', 'mount_domain_check', {
+            code: 'config-http-error',
+            httpStatus: res.status,
+            domainStatus: 'unknown',
+          });
+          return null;
+        }
+        return res.json();
+      })
       .then((data: { authorizedDomains?: unknown } | null) => {
         if (!data || !Array.isArray(data.authorizedDomains)) return;
         const domains = data.authorizedDomains.filter(
           (item): item is string => typeof item === 'string',
         );
-        domainAuthStatusRef.current = isUrlInAuthorizedDomains(
-          domains,
-          window.location.href,
-        )
+        const status = isUrlInAuthorizedDomains(domains, window.location.href)
           ? 'authorized'
           : 'unauthorized';
+        domainAuthStatusRef.current = status;
+        logGoogleAuthDiag(status === 'authorized' ? 'info' : 'warn', 'mount_domain_check', {
+          domainStatus: status,
+          httpStatus: 200,
+        });
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        const code = err instanceof Error && err.name ? err.name : 'config-fetch-failed';
+        logGoogleAuthDiag('warn', 'mount_domain_check', {
+          code,
+          domainStatus: 'unknown',
+        });
         // Leave as 'unknown' so offline/transient failures never block signInWithPopup.
       });
     return () => controller.abort();
   }, []);
 
-  const reportUnauthorizedDomain = () => {
-    const currentHost =
-      typeof window !== 'undefined'
-        ? window.location.hostname || window.location.origin
-        : '';
-    setShowOfficialLink(currentHost.toLowerCase() !== OFFICIAL_APP_HOST);
-    setErrorMsg(t.errGoogleUnauthorizedDomain.replace('{host}', currentHost || 'unknown'));
+  const reportUnauthorizedDomain = (stage: GoogleAuthStage) => {
+    const currentHost = getCurrentHost();
+    const currentHostname =
+      typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+    setShowOfficialLink(currentHostname !== OFFICIAL_APP_HOST);
+    setAuthDiagnostic({
+      stage,
+      code: 'auth/unauthorized-domain',
+      host: currentHost,
+    });
+    setErrorMsg(t.errGoogleUnauthorizedDomain.replace('{host}', currentHost));
   };
 
   const handleGoogleClick = async () => {
+    let activeStage: GoogleAuthStage = 'click';
     if (domainAuthStatusRef.current === 'unauthorized') {
+      logGoogleAuthDiag('warn', 'click', {
+        code: 'auth/unauthorized-domain',
+        domainStatus: 'unauthorized',
+      });
       setInfoMsg(null);
-      reportUnauthorizedDomain();
+      reportUnauthorizedDomain('click');
       return;
     }
 
@@ -574,26 +673,38 @@ export function AuthScreen({
     clearGooglePopupTimer();
     setGoogleBusy(true);
     setShowOfficialLink(false);
+    setAuthDiagnostic(null);
     setErrorMsg(null);
     setInfoMsg(null);
 
     let timedOut = false;
-    // Safety timeout: stop the spinner if the popup is silently blocked or stalls in an Android TWA/WebView.
+    // Safety timeout: stop the spinner without misclassifying an open/slow popup as popup-blocked.
     googleTimeoutRef.current = window.setTimeout(() => {
       googleTimeoutRef.current = null;
       if (!isMountedRef.current || googleAttemptIdRef.current !== attemptId) {
         return;
       }
       timedOut = true;
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const timeoutCode = isOffline ? 'network-offline' : 'popup-timeout-10s';
+      logGoogleAuthDiag('warn', 'timeout_10s', {
+        code: timeoutCode,
+        domainStatus: domainAuthStatusRef.current,
+      });
       setGoogleBusy(false);
-      setErrorMsg(
-        typeof navigator !== 'undefined' && navigator.onLine === false
-          ? t.errNetwork
-          : t.errGooglePopupBlocked,
-      );
+      setAuthDiagnostic({
+        stage: 'timeout_10s',
+        code: timeoutCode,
+        host: getCurrentHost(),
+      });
+      setErrorMsg(isOffline ? t.errNetwork : t.errGoogleTimeout);
     }, 10_000);
 
     try {
+      activeStage = 'popup_start';
+      logGoogleAuthDiag('info', 'popup_start', {
+        domainStatus: domainAuthStatusRef.current,
+      });
       // Invoke signInWithPopup synchronously inside the click gesture so mobile browsers allow the popup.
       const credential = await signInWithPopup(
         auth,
@@ -606,19 +717,42 @@ export function AuthScreen({
       if (!isMountedRef.current || googleAttemptIdRef.current !== attemptId) {
         return;
       }
+      activeStage = 'popup_resolved';
+      logGoogleAuthDiag('info', 'popup_resolved', {
+        domainStatus: domainAuthStatusRef.current,
+      });
       if (timedOut) {
         setShowOfficialLink(false);
+        setAuthDiagnostic(null);
         setErrorMsg(null);
         setGoogleBusy(true);
       }
       if (!credential.user.emailVerified) {
+        activeStage = 'email_unverified';
+        logGoogleAuthDiag('warn', 'email_unverified', {
+          code: 'auth/email-not-verified',
+          domainStatus: domainAuthStatusRef.current,
+        });
         await signOut(auth);
         if (isMountedRef.current && googleAttemptIdRef.current === attemptId) {
+          setAuthDiagnostic({
+            stage: 'email_unverified',
+            code: 'auth/email-not-verified',
+            host: getCurrentHost(),
+          });
           setErrorMsg(t.errGoogleEmailUnverified);
         }
         return;
       }
+      activeStage = 'hydrate_start';
+      logGoogleAuthDiag('info', 'hydrate_start', {
+        domainStatus: domainAuthStatusRef.current,
+      });
       await onGoogleAuthenticated(credential.user);
+      activeStage = 'hydrate_done';
+      logGoogleAuthDiag('info', 'hydrate_done', {
+        domainStatus: domainAuthStatusRef.current,
+      });
     } catch (err) {
       if (googleAttemptIdRef.current === attemptId) {
         clearGooglePopupTimer();
@@ -628,8 +762,9 @@ export function AuthScreen({
       }
       const code =
         typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code ?? '')
+          ? String((err as { code?: unknown }).code ?? '').trim()
           : '';
+      const diagCode = code || (err instanceof Error && err.name ? err.name : 'unknown');
       const msg = err instanceof Error ? err.message : '';
       if (
         code === 'auth/popup-closed-by-user' ||
@@ -637,22 +772,40 @@ export function AuthScreen({
         msg.includes('popup-closed-by-user') ||
         msg.includes('cancelled-popup-request')
       ) {
+        logGoogleAuthDiag('info', 'cancelled', {
+          code: diagCode,
+          domainStatus: domainAuthStatusRef.current,
+        });
+        setAuthDiagnostic(null);
         setErrorMsg(null);
-      } else if (code === 'auth/popup-blocked') {
-        setErrorMsg(t.errGooglePopupBlocked);
-      } else if (code === 'auth/unauthorized-domain') {
-        domainAuthStatusRef.current = 'unauthorized';
-        reportUnauthorizedDomain();
-      } else if (
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/web-storage-unsupported' ||
-        code === 'auth/missing-initial-state'
-      ) {
-        setErrorMsg(t.errGoogleUnsupported);
-      } else if (code === 'auth/network-request-failed') {
-        setErrorMsg(t.errNetwork);
       } else {
-        setErrorMsg(t.errGoogleFailed);
+        logGoogleAuthDiag('error', activeStage, {
+          code: diagCode,
+          domainStatus: domainAuthStatusRef.current,
+        });
+        if (code === 'auth/unauthorized-domain') {
+          domainAuthStatusRef.current = 'unauthorized';
+          reportUnauthorizedDomain(activeStage);
+        } else {
+          setAuthDiagnostic({
+            stage: activeStage,
+            code: diagCode,
+            host: getCurrentHost(),
+          });
+          if (code === 'auth/popup-blocked') {
+            setErrorMsg(t.errGooglePopupBlocked);
+          } else if (
+            code === 'auth/operation-not-supported-in-this-environment' ||
+            code === 'auth/web-storage-unsupported' ||
+            code === 'auth/missing-initial-state'
+          ) {
+            setErrorMsg(t.errGoogleUnsupported);
+          } else if (code === 'auth/network-request-failed') {
+            setErrorMsg(t.errNetwork);
+          } else {
+            setErrorMsg(t.errGoogleFailed);
+          }
+        }
       }
     } finally {
       if (isMountedRef.current && googleAttemptIdRef.current === attemptId) {
@@ -924,6 +1077,14 @@ export function AuthScreen({
                       >
                         {t.openOfficialApp}
                       </a>
+                    )}
+                    {authDiagnostic && (
+                      <p
+                        dir="ltr"
+                        className="font-mono text-[11px] font-normal break-all text-[#E5484D]/80 select-all"
+                      >
+                        {`${authDiagnostic.stage} · ${authDiagnostic.code} · ${authDiagnostic.host}`}
+                      </p>
                     )}
                   </div>
                 )}

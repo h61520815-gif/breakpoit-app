@@ -1,14 +1,25 @@
 {
   "redirects": [
     {
-      "source": "/:path*",
+      "source": "/",
       "has": [
         {
           "type": "host",
           "value": "breakpoit-app-o8go.vercel.app"
         }
       ],
-      "destination": "https://breakpoit-app.vercel.app/:path*",
+      "destination": "https://breakpoit-app.vercel.app/",
+      "permanent": false
+    },
+    {
+      "source": "/((?!sw\\.js$).+)",
+      "has": [
+        {
+          "type": "host",
+          "value": "breakpoit-app-o8go.vercel.app"
+        }
+      ],
+      "destination": "https://breakpoit-app.vercel.app/$1",
       "permanent": false
     }
   ],
