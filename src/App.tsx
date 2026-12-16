@@ -107,8 +107,10 @@ const DEVICE_PREF_KEYS = {
   language: 'breakpoint.lang.v4',
   theme: 'breakpoint.theme.v4',
   currency: 'breakpoint.currency.v4',
+  guestSession: 'breakpoint.guestSession.v1',
 };
 
+const GUEST_UID = 'guest:local';
 const SESSION_UID_MARKER = 'bp.activeSessionUid';
 const SHARED_FORM_DRAFT_KEY = 'bp.sharedFormDraft.v1';
 
@@ -195,14 +197,54 @@ function clearSharedFormDraft() {
   }
 }
 
+type AuthMode = 'google' | 'password' | 'otp' | 'guest';
+
 interface AuthSessionState {
-  mode: 'google' | 'otp';
+  mode: AuthMode;
   uid: string;
   email: string;
   firstName: string;
   loginCount: number;
   needsName: boolean;
   token: string | null;
+}
+
+function isFirebaseCloudMode(mode: AuthMode | null | undefined): boolean {
+  return mode === 'google' || mode === 'password';
+}
+
+interface StoredGuestSession {
+  active: boolean;
+  firstName: string;
+}
+
+function readGuestSession(): StoredGuestSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(DEVICE_PREF_KEYS.guestSession);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredGuestSession>;
+    return {
+      active: Boolean(parsed.active),
+      firstName: typeof parsed.firstName === 'string' ? parsed.firstName.slice(0, 64) : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeGuestSession(next: StoredGuestSession) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DEVICE_PREF_KEYS.guestSession, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+function deactivateGuestSession() {
+  const prev = readGuestSession();
+  writeGuestSession({ active: false, firstName: prev?.firstName ?? '' });
 }
 
 function getScopedStorageKeys(uid: string) {
@@ -601,6 +643,8 @@ export default function App() {
   const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
   const [firebaseReady, setFirebaseReady] = useState(false);
   const [otpCookieReady, setOtpCookieReady] = useState(false);
+  const [guestChecked, setGuestChecked] = useState(false);
+  const pendingSignupNameRef = useRef<string | null>(null);
 
   const [initialSessionDraft] = useState<SharedFormDraftSnapshot | null>(() =>
     readSharedFormDraft(),
@@ -925,25 +969,40 @@ export default function App() {
     }
   }, [currency]);
 
-  // Load isolated per-user data for Google Firebase user
+  // Load isolated per-user data for Firebase user (Google or Email/Password)
   const hydrateGoogleUser = useCallback(
-    async (fbUser: User) => {
-      if (!fbUser.emailVerified) {
+    async (fbUser: User, explicitFirstName?: string) => {
+      const hasPasswordProvider = fbUser.providerData.some(
+        (p) => p.providerId === 'password',
+      );
+      const hasGoogleProvider = fbUser.providerData.some(
+        (p) => p.providerId === 'google.com',
+      );
+      if (!fbUser.emailVerified && !hasPasswordProvider) {
         await signOut(auth);
         return;
       }
+
+      const authMode: 'google' | 'password' =
+        hasPasswordProvider && !hasGoogleProvider ? 'password' : 'google';
 
       if (hydratingGoogleRef.current?.uid === fbUser.uid) {
         return hydratingGoogleRef.current.promise;
       }
 
+      const pendingName = pendingSignupNameRef.current;
+      pendingSignupNameRef.current = null;
+      const chosenDisplayName =
+        explicitFirstName?.trim() || pendingName?.trim() || fbUser.displayName;
+
       const run = (async () => {
+        deactivateGuestSession();
         const prevMarker = sessionStorage.getItem(SESSION_UID_MARKER);
         const shouldIncrementLogin = prevMarker !== fbUser.uid;
         sessionStorage.setItem(SESSION_UID_MARKER, fbUser.uid);
 
         const fallbackFirstName = extractFirstName(
-          fbUser.displayName,
+          chosenDisplayName,
           fbUser.email,
         );
         setSyncStatus('syncing');
@@ -1057,7 +1116,7 @@ export default function App() {
           if (profile.preferredTheme) setTheme(profile.preferredTheme);
 
           setAuthSession({
-            mode: 'google',
+            mode: authMode,
             uid: fbUser.uid,
             email: fbUser.email || '',
             firstName: profile.firstName,
@@ -1112,7 +1171,7 @@ export default function App() {
 
           setSyncStatus('error');
           setAuthSession({
-            mode: 'google',
+            mode: authMode,
             uid: fbUser.uid,
             email: fbUser.email || '',
             firstName: fallbackFirstName,
@@ -1187,6 +1246,7 @@ export default function App() {
       if (prefs?.preferredTheme) setTheme(prefs.preferredTheme);
       const effectiveLang = prefs?.preferredLanguage ?? language;
       const effectiveCurrency = prefs?.preferredCurrency ?? currency;
+      deactivateGuestSession();
       const uid = `otp:${email.toLowerCase()}`;
       setAuthSession({
         mode: 'otp',
@@ -1335,6 +1395,69 @@ export default function App() {
     [],
   );
 
+  // Load isolated local-only workspace for Guest mode (no server or Firestore calls)
+  const hydrateGuestUser = useCallback(
+    (savedFirstName?: string) => {
+      const cleanName = (savedFirstName ?? '').trim().slice(0, 64);
+      writeGuestSession({ active: true, firstName: cleanName });
+      const uid = GUEST_UID;
+      const scopedLocal = readScopedHistory(uid);
+      const localScenarioSets = readScopedScenarioSets(uid);
+      const localMultiProduct = readScopedMultiProductAnalyses(uid);
+      const localChats = readScopedAiChats(uid);
+      const localMem = readScopedAiMemory(uid);
+      const savedActiveId = readScopedActiveId(uid);
+      const resolvedActiveId =
+        savedActiveId && scopedLocal.some((x) => x.id === savedActiveId)
+          ? savedActiveId
+          : scopedLocal[0]?.id ?? null;
+
+      setAuthSession({
+        mode: 'guest',
+        uid,
+        email: '',
+        firstName: cleanName,
+        loginCount: 1,
+        needsName: false,
+        token: null,
+      });
+      setHistory(scopedLocal);
+      setScenarioSets(localScenarioSets);
+      setMultiProductAnalyses(localMultiProduct);
+      setAiChats(localChats);
+      setActiveAiChatId(null);
+      setAiMemory(localMem);
+      setSyncStatus('idle');
+      setLastSyncedAt(null);
+
+      const sessionSnapshot = readSharedFormDraft();
+      const hasMatchingSessionDraft = Boolean(
+        sessionSnapshot &&
+          (!sessionSnapshot.uid || sessionSnapshot.uid === uid),
+      );
+      if (hasMatchingSessionDraft) {
+        if (!sessionSnapshot?.activeId) {
+          setActiveId(resolvedActiveId);
+        }
+        if (sessionSnapshot && !sessionSnapshot.uid) {
+          writeSharedFormDraft({ ...sessionSnapshot, uid });
+        }
+      } else {
+        clearSharedFormDraft();
+        hasInitialSessionDraftRef.current = false;
+        setActiveId(resolvedActiveId);
+        const resolvedItem = scopedLocal.find((x) => x.id === resolvedActiveId);
+        if (resolvedItem) {
+          loadAnalysisIntoDraft(resolvedItem, { calculated: true });
+        } else {
+          resetDraft(language, currency);
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
   // Listen to Firebase Auth state (persisted automatically in browser)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -1393,6 +1516,18 @@ export default function App() {
       active = false;
     };
   }, [hydrateOtpUser]);
+
+  // Restore local Guest session if neither Firebase nor OTP restored an account
+  useEffect(() => {
+    if (!firebaseReady || !otpCookieReady || guestChecked) return;
+    if (!authSession && !auth.currentUser) {
+      const savedGuest = readGuestSession();
+      if (savedGuest?.active) {
+        hydrateGuestUser(savedGuest.firstName);
+      }
+    }
+    setGuestChecked(true);
+  }, [firebaseReady, otpCookieReady, guestChecked, authSession, hydrateGuestUser]);
 
   // Persist history & activeId strictly scoped to the signed-in user
   useEffect(() => {
@@ -1576,7 +1711,7 @@ export default function App() {
 
   const persistSingleAnalysisToCloud = useCallback(
     async (item: SavedAnalysis) => {
-      if (!authSession || authSession.mode !== 'google') return;
+      if (!authSession || !isFirebaseCloudMode(authSession.mode)) return;
       setSyncStatus('syncing');
       try {
         await saveAnalysisToFirestore(authSession.uid, item);
@@ -1600,7 +1735,7 @@ export default function App() {
           (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
         );
       });
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode) && authSession) {
         void saveScenarioSetToFirestore(authSession.uid, scenarioSet).catch(
           () => {},
         );
@@ -1612,7 +1747,7 @@ export default function App() {
   const handleDeleteScenarioSet = useCallback(
     (scenarioSetId: string) => {
       setScenarioSets((prev) => prev.filter((s) => s.id !== scenarioSetId));
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode) && authSession) {
         void deleteScenarioSetFromFirestore(
           authSession.uid,
           scenarioSetId,
@@ -1633,7 +1768,7 @@ export default function App() {
           (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
         );
       });
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode) && authSession) {
         void saveMultiProductAnalysisToFirestore(authSession.uid, item).catch(
           () => {},
         );
@@ -1647,7 +1782,7 @@ export default function App() {
       setMultiProductAnalyses((prev) =>
         prev.filter((m) => m.id !== multiProductId),
       );
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode) && authSession) {
         void deleteMultiProductAnalysisFromFirestore(
           authSession.uid,
           multiProductId,
@@ -1690,12 +1825,24 @@ export default function App() {
     setActiveScreen('home');
   };
 
-  const handleGoogleAuthenticated = async (fbUser: User) => {
-    await hydrateGoogleUser(fbUser);
+  const handleGoogleAuthenticated = async (
+    fbUser: User,
+    preferredFirstName?: string,
+  ) => {
+    await hydrateGoogleUser(fbUser, preferredFirstName);
+    setActiveScreen('home');
+  };
+
+  const handleContinueAsGuest = () => {
+    const saved = readGuestSession();
+    hydrateGuestUser(saved?.firstName ?? '');
+    setGuestChecked(true);
     setActiveScreen('home');
   };
 
   const handleSignOut = async () => {
+    const wasGuest = authSession?.mode === 'guest';
+    deactivateGuestSession();
     try {
       sessionStorage.removeItem(SESSION_UID_MARKER);
     } catch {
@@ -1706,14 +1853,16 @@ export default function App() {
     if (auth.currentUser) {
       await signOut(auth);
     }
-    try {
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      });
-    } catch {
-      // ignore
+    if (!wasGuest) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+      } catch {
+        // ignore
+      }
     }
     setAuthSession(null);
     setHistory([]);
@@ -1748,11 +1897,11 @@ export default function App() {
       preferredTheme?: ThemeMode;
     }) => {
       if (!authSession) return;
-      if (authSession.mode === 'google') {
+      if (isFirebaseCloudMode(authSession.mode)) {
         void updateFirestoreUserProfileFields(authSession.uid, prefs).catch(
           () => {},
         );
-      } else {
+      } else if (authSession.mode === 'otp') {
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
@@ -1788,11 +1937,13 @@ export default function App() {
     if (!authSession) return;
     const clean = nextName.trim().slice(0, 64);
     if (!clean) return;
-    if (authSession.mode === 'google') {
+    if (isFirebaseCloudMode(authSession.mode)) {
       await updateFirestoreUserProfileFields(authSession.uid, {
         firstName: clean,
       });
-    } else {
+    } else if (authSession.mode === 'guest') {
+      writeGuestSession({ active: true, firstName: clean });
+    } else if (authSession.mode === 'otp') {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
@@ -1809,7 +1960,7 @@ export default function App() {
   };
 
   const handleSyncNow = useCallback(async () => {
-    if (!authSession) return;
+    if (!authSession || authSession.mode === 'guest') return;
     if (authSession.mode === 'otp') {
       await pushOtpHistoryToServer(history, authSession);
       const headers: Record<string, string> = {
@@ -1866,7 +2017,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (authSession?.mode !== 'google' || syncStatus !== 'error') return;
+    if (!isFirebaseCloudMode(authSession?.mode) || syncStatus !== 'error') return;
     const handleOnline = () => {
       void handleSyncNow();
     };
@@ -2079,7 +2230,7 @@ export default function App() {
       setHistory((curr) =>
         curr.map((item) => (item.id === historyItem.id ? historyItem : item)),
       );
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode)) {
         if (firestoreEditTimerRef.current) {
           window.clearTimeout(firestoreEditTimerRef.current);
         }
@@ -2123,7 +2274,7 @@ export default function App() {
       setHistory((curr) =>
         curr.map((item) => (item.id === historyItem.id ? historyItem : item)),
       );
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode)) {
         if (firestoreEditTimerRef.current) {
           window.clearTimeout(firestoreEditTimerRef.current);
         }
@@ -2351,7 +2502,7 @@ export default function App() {
     } else if (draft.id === id) {
       resetDraft(language, currency);
     }
-    if (authSession?.mode === 'google') {
+    if (isFirebaseCloudMode(authSession?.mode) && authSession) {
       void deleteAnalysisFromFirestore(authSession.uid, id);
     }
   };
@@ -2361,7 +2512,7 @@ export default function App() {
     setHistory([]);
     setActiveId(null);
     resetDraft(language, currency);
-    if (authSession?.mode === 'google') {
+    if (isFirebaseCloudMode(authSession?.mode) && authSession) {
       for (const item of toDelete) {
         void deleteAnalysisFromFirestore(authSession.uid, item.id);
       }
@@ -2417,7 +2568,7 @@ export default function App() {
       setMultiProductAnalyses((prev) =>
         mergeMultiProductByUpdated(prev, restoredBaskets),
       );
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode) && authSession) {
         for (const basket of restoredBaskets) {
           void saveMultiProductAnalysisToFirestore(authSession.uid, basket).catch(
             () => {},
@@ -2429,7 +2580,7 @@ export default function App() {
       setScenarioSets((prev) =>
         mergeScenarioSetsByUpdated(prev, restoredScenarios),
       );
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode) && authSession) {
         for (const scn of restoredScenarios) {
           void saveScenarioSetToFirestore(authSession.uid, scn).catch(() => {});
         }
@@ -2492,7 +2643,7 @@ export default function App() {
         )
         .slice(0, 30);
     });
-    if (authSession?.mode === 'google') {
+    if (isFirebaseCloudMode(authSession?.mode) && authSession) {
       void saveAiChatToFirestore(authSession.uid, thread).catch(() => {});
     }
   };
@@ -2500,7 +2651,7 @@ export default function App() {
   const handleDeleteAiThread = (threadId: string) => {
     setAiChats((prev) => prev.filter((c) => c.id !== threadId));
     if (activeAiChatId === threadId) setActiveAiChatId(null);
-    if (authSession?.mode === 'google') {
+    if (isFirebaseCloudMode(authSession?.mode) && authSession) {
       void deleteAiChatFromFirestore(authSession.uid, threadId).catch(() => {});
     }
   };
@@ -2515,9 +2666,9 @@ export default function App() {
           ...patch,
           updatedAt: now,
         };
-        if (authSession.mode === 'google') {
+        if (isFirebaseCloudMode(authSession.mode)) {
           void saveAiMemoryToFirestore(authSession.uid, next).catch(() => {});
-        } else {
+        } else if (authSession.mode === 'otp') {
           const headers: Record<string, string> = {
             'Content-Type': 'application/json',
             'X-Requested-With': 'XMLHttpRequest',
@@ -2546,7 +2697,7 @@ export default function App() {
         summary: '',
         summaryMessageCount: 0,
       }));
-      if (authSession?.mode === 'google') {
+      if (isFirebaseCloudMode(authSession?.mode) && authSession) {
         for (const th of updated) {
           if (prev.find((p) => p.id === th.id)?.summary) {
             void saveAiChatToFirestore(authSession.uid, th).catch(() => {});
@@ -2557,9 +2708,9 @@ export default function App() {
     });
     if (!authSession || authSession.needsName) return;
     writeScopedAiMemory(authSession.uid, null);
-    if (authSession.mode === 'google') {
+    if (isFirebaseCloudMode(authSession.mode)) {
       void clearAiMemoryFromFirestore(authSession.uid).catch(() => {});
-    } else {
+    } else if (authSession.mode === 'otp') {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
@@ -2829,13 +2980,14 @@ export default function App() {
     );
   }
 
-  const authReady = firebaseReady && otpCookieReady;
-  const userName = authSession?.firstName || '';
+  const authReady = firebaseReady && otpCookieReady && guestChecked;
+  const userName =
+    authSession?.mode === 'guest'
+      ? authSession.firstName.trim() || COPY[language].auth.guestDefaultName
+      : authSession?.firstName || '';
   const isFirstLogin = (authSession?.loginCount ?? 1) <= 1;
   const userInitial = authSession
-    ? (authSession.firstName.trim() || authSession.email || 'U')
-        .charAt(0)
-        .toUpperCase()
+    ? (userName.trim() || authSession.email || 'U').charAt(0).toUpperCase()
     : null;
 
   // Gate app behind Splash -> Auth (Sign in / OTP / First-name prompt)
@@ -2885,6 +3037,10 @@ export default function App() {
           onOtpVerified={handleOtpVerified}
           onOtpNameSaved={handleOtpNameSaved}
           onGoogleAuthenticated={handleGoogleAuthenticated}
+          onPrepareSignupName={(name) => {
+            pendingSignupNameRef.current = name;
+          }}
+          onContinueAsGuest={handleContinueAsGuest}
           onCancelPendingName={
             authSession?.needsName ? () => void handleSignOut() : undefined
           }
@@ -2906,7 +3062,7 @@ export default function App() {
             currency={currency}
             userName={userName}
             isFirstLogin={isFirstLogin}
-            authEmail={authSession?.email ?? null}
+            authEmail={authSession?.email || null}
             activeAnalysis={activeAnalysis}
             evaluatedActive={evaluatedActive}
             history={history}
@@ -3052,7 +3208,7 @@ export default function App() {
             theme={theme}
             currency={currency}
             userName={userName}
-            authEmail={authSession?.email ?? null}
+            authEmail={authSession?.email || null}
             authMethod={authSession?.mode ?? null}
             syncStatus={syncStatus}
             lastSyncedAt={lastSyncedAt}
@@ -3147,7 +3303,7 @@ export default function App() {
           language={language}
           activeScreen={activeScreen}
           userName={userName}
-          authEmail={authSession?.email ?? null}
+          authEmail={authSession?.email || null}
           onNavigate={handleNavigate}
         />
 
@@ -3158,7 +3314,7 @@ export default function App() {
             activeScreen={activeScreen}
             userName={userName}
             userInitial={userInitial}
-            authEmail={authSession?.email ?? null}
+            authEmail={authSession?.email || null}
             searchQuery={searchQuery}
             onChangeSearch={setSearchQuery}
             onToggleTheme={() =>

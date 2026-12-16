@@ -6,6 +6,7 @@ import {
   FileArchive,
   Info,
   Loader2,
+  LogIn,
   LogOut,
   Mic,
   Moon,
@@ -25,7 +26,7 @@ interface ProfileScreenProps {
   currency: CurrencyCode;
   userName: string;
   authEmail: string | null;
-  authMethod: 'google' | 'otp' | null;
+  authMethod: 'google' | 'password' | 'otp' | 'guest' | null;
   syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
   lastSyncedAt: string | null;
   historyCount: number;
@@ -272,15 +273,23 @@ export function ProfileScreen({
             <p className="truncate text-[16px] font-bold text-[var(--text-primary)]">
               {userName || c.defaultName}
             </p>
-            <p dir="ltr" className="mt-0.5 truncate text-[12.5px] text-[var(--text-secondary)]">
-              {authEmail || '—'}
+            <p dir={authEmail ? 'ltr' : undefined} className="mt-0.5 truncate text-[12.5px] text-[var(--text-secondary)]">
+              {authEmail || (authMethod === 'guest' ? c.localGuest : '—')}
             </p>
           </div>
         </div>
 
         <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-input)] px-3 py-1 text-[11.5px] font-semibold text-[var(--text-primary)]">
           <CheckCircle2 className="h-3.5 w-3.5 text-[var(--semantic-profit)]" />
-          <span>{authMethod === 'google' ? a.methodGoogle : a.methodOtp}</span>
+          <span>
+            {authMethod === 'google'
+              ? a.methodGoogle
+              : authMethod === 'password'
+                ? a.methodPassword
+                : authMethod === 'guest'
+                  ? a.methodGuest
+                  : a.methodOtp}
+          </span>
         </span>
       </section>
 
@@ -422,31 +431,33 @@ export function ProfileScreen({
             </div>
 
             <p className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
-              {t.storageHybridActive}
+              {authMethod === 'guest' ? t.storageLocalOnly : t.storageHybridActive}
             </p>
 
-            <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-input)] px-3 py-2 text-[11.5px]">
-              <span className="text-[var(--text-secondary)]">
-                {syncStatus === 'syncing'
-                  ? c.syncing
-                  : syncStatus === 'error'
-                    ? c.syncError
-                    : syncStatus === 'synced' && lastSyncedAt
-                      ? `${c.syncDone} · ${new Date(lastSyncedAt).toLocaleTimeString()}`
-                      : c.syncedAccount}
-              </span>
-              <button
-                type="button"
-                disabled={syncStatus === 'syncing'}
-                onClick={() => void onSyncNow()}
-                className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)] disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3 w-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`}
-                />
-                <span>{c.syncNow}</span>
-              </button>
-            </div>
+            {authMethod !== 'guest' && (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-input)] px-3 py-2 text-[11.5px]">
+                <span className="text-[var(--text-secondary)]">
+                  {syncStatus === 'syncing'
+                    ? c.syncing
+                    : syncStatus === 'error'
+                      ? c.syncError
+                      : syncStatus === 'synced' && lastSyncedAt
+                        ? `${c.syncDone} · ${new Date(lastSyncedAt).toLocaleTimeString()}`
+                        : c.syncedAccount}
+                </span>
+                <button
+                  type="button"
+                  disabled={syncStatus === 'syncing'}
+                  onClick={() => void onSyncNow()}
+                  className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`}
+                  />
+                  <span>{c.syncNow}</span>
+                </button>
+              </div>
+            )}
 
             {onExportAllJson && (
               <div className="space-y-1">
@@ -521,14 +532,20 @@ export function ProfileScreen({
               type="button"
               disabled={signingOut}
               onClick={() => void handleSignOutClick()}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] text-[13.5px] font-semibold text-[var(--semantic-loss)] transition-colors hover:bg-[var(--semantic-loss-soft)] disabled:opacity-50"
+              className={`flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] text-[13.5px] font-semibold transition-colors disabled:opacity-50 ${
+                authMethod === 'guest'
+                  ? 'text-[var(--text-primary)] hover:border-[#B6E21E]'
+                  : 'text-[var(--semantic-loss)] hover:bg-[var(--semantic-loss-soft)]'
+              }`}
             >
               {signingOut ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
+              ) : authMethod === 'guest' ? (
+                <LogIn className="h-4 w-4" />
               ) : (
                 <LogOut className="h-4 w-4" />
               )}
-              <span>{a.signOut}</span>
+              <span>{authMethod === 'guest' ? a.signInWithAccount : a.signOut}</span>
             </button>
           </section>
         </div>

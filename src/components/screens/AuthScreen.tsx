@@ -1,5 +1,13 @@
-import { User, signInWithPopup, signOut } from 'firebase/auth';
-import { ArrowLeft, Loader2 } from 'lucide-react';
+import {
+  User,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import { ArrowLeft, Eye, EyeOff, Loader2, UserRound } from 'lucide-react';
 import { FormEvent, KeyboardEvent, ClipboardEvent, useEffect, useRef, useState } from 'react';
 import { auth, googleProvider } from '../../firebase';
 import { COPY } from '../../i18n/translations';
@@ -28,7 +36,9 @@ interface AuthScreenProps {
   onChangeLanguage: (lang: Language) => void;
   onOtpVerified: (payload: OtpAuthCompletedPayload) => void;
   onOtpNameSaved: (firstName: string) => void;
-  onGoogleAuthenticated: (user: User) => Promise<void>;
+  onGoogleAuthenticated: (user: User, preferredFirstName?: string) => Promise<void>;
+  onPrepareSignupName?: (firstName: string | null) => void;
+  onContinueAsGuest: () => void;
   onCancelPendingName?: () => void;
 }
 
@@ -63,13 +73,19 @@ export function AuthScreen({
   onOtpVerified,
   onOtpNameSaved,
   onGoogleAuthenticated,
+  onPrepareSignupName,
+  onContinueAsGuest,
   onCancelPendingName,
 }: AuthScreenProps) {
   const t = COPY[language].auth;
   const brand = COPY[language].brand;
 
-  const [step, setStep] = useState<'email' | 'code' | 'name'>(initialStep);
+  const [step, setStep] = useState<'email' | 'otp-email' | 'code' | 'name'>(initialStep);
+  const [passwordMode, setPasswordMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState(pendingOtpUser?.email ?? '');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [firstName, setFirstName] = useState('');
   const [activeToken, setActiveToken] = useState<string | null>(
@@ -172,7 +188,105 @@ export function AuthScreen({
     }
   };
 
-  const handleEmailSubmit = async (e: FormEvent) => {
+  const mapPasswordAuthError = (err: unknown): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    switch (code) {
+      case 'auth/invalid-email':
+        return t.errInvalidEmail;
+      case 'auth/weak-password':
+        return t.errWeakPassword;
+      case 'auth/email-already-in-use':
+        return t.errEmailInUse;
+      case 'auth/invalid-credential':
+      case 'auth/wrong-password':
+      case 'auth/user-not-found':
+      case 'auth/invalid-login-credentials':
+        return t.errInvalidCredentials;
+      case 'auth/too-many-requests':
+        return t.errTooManyRequests;
+      case 'auth/operation-not-allowed':
+        return t.errPasswordNotEnabled;
+      case 'auth/network-request-failed':
+        return t.errNetwork;
+      default:
+        return t.errNetwork;
+    }
+  };
+
+  const handlePasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setErrorMsg(t.errInvalidEmail);
+      return;
+    }
+    if (password.length < 6) {
+      setErrorMsg(t.errWeakPassword);
+      return;
+    }
+    const cleanName = firstName.trim().slice(0, 64);
+    if (passwordMode === 'signup' && !cleanName) {
+      setErrorMsg(t.errNameRequired);
+      return;
+    }
+
+    setEmail(cleanEmail);
+    setSubmitting(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      if (passwordMode === 'signup') {
+        onPrepareSignupName?.(cleanName);
+        const credential = await createUserWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          password,
+        );
+        try {
+          await updateProfile(credential.user, { displayName: cleanName });
+        } catch {
+          // Non-fatal: Firestore profile stores cleanName directly.
+        }
+        await onGoogleAuthenticated(credential.user, cleanName);
+      } else {
+        const credential = await signInWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          password,
+        );
+        await onGoogleAuthenticated(credential.user);
+      }
+    } catch (err) {
+      onPrepareSignupName?.(null);
+      setErrorMsg(mapPasswordAuthError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setErrorMsg(t.errInvalidEmail);
+      return;
+    }
+    setResetBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setInfoMsg(t.passwordResetSent);
+    } catch (err) {
+      setErrorMsg(mapPasswordAuthError(err));
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleOtpEmailSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const clean = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) {
@@ -355,9 +469,24 @@ export function AuthScreen({
       }
       await onGoogleAuthenticated(credential.user);
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
       const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        msg.includes('popup-closed-by-user') ||
+        msg.includes('cancelled-popup-request')
+      ) {
         setErrorMsg(null);
+      } else if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        setErrorMsg(t.errGoogleUnsupported);
       } else {
         setErrorMsg(t.errGoogleFailed);
       }
@@ -441,21 +570,82 @@ export function AuthScreen({
       <main className="mx-auto my-6 w-full max-w-[26rem]">
         <div className="rounded-[var(--bp-card-radius)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-[clamp(1.125rem,4vw,1.75rem)] shadow-[0_8px_30px_rgba(0,0,0,0.04)]">
           <BreakPointLogo
-            size={64}
-            className="mb-4 shadow-md ring-1 ring-black/10 dark:ring-white/12"
+            size={56}
+            className="mb-3.5 shadow-md ring-1 ring-black/10 dark:ring-white/12"
           />
           {step === 'email' && (
-            <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-5">
-              <div className="space-y-1.5">
+            <form onSubmit={(e) => void handlePasswordSubmit(e)} className="space-y-4">
+              <div className="space-y-1">
                 <h1 className="text-[clamp(1.375rem,4vw,1.625rem)] leading-tight font-bold tracking-tight text-[var(--text-primary)]">
-                  {t.signInTitle}
+                  {passwordMode === 'signin' ? t.signInTitle : t.createAccountTitle}
                 </h1>
-                <p className="text-[14px] text-[var(--text-secondary)]">
-                  {t.signInSubtitle}
+                <p className="text-[13.5px] text-[var(--text-secondary)]">
+                  {passwordMode === 'signin'
+                    ? t.signInSubtitle
+                    : t.createAccountSubtitle}
                 </p>
               </div>
 
-              <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-1 rounded-[18px] bg-[var(--bg-input)] p-1">
+                <button
+                  type="button"
+                  disabled={submitting || googleBusy || resetBusy}
+                  onClick={() => {
+                    setPasswordMode('signin');
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                  }}
+                  className={`min-h-[38px] rounded-[14px] text-[13px] font-semibold transition-colors ${
+                    passwordMode === 'signin'
+                      ? 'liquid-glass-chip text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t.signInTab}
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting || googleBusy || resetBusy}
+                  onClick={() => {
+                    setPasswordMode('signup');
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                  }}
+                  className={`min-h-[38px] rounded-[14px] text-[13px] font-semibold transition-colors ${
+                    passwordMode === 'signup'
+                      ? 'liquid-glass-chip text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t.signUpTab}
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {passwordMode === 'signup' && (
+                  <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] px-3.5 py-2 transition-colors focus-within:border-[#B6E21E]">
+                    <label
+                      htmlFor="auth-signup-name"
+                      className="block text-[11px] font-medium text-[var(--text-muted)]"
+                    >
+                      {t.firstNameLabel}
+                    </label>
+                    <input
+                      id="auth-signup-name"
+                      type="text"
+                      maxLength={64}
+                      autoComplete="given-name"
+                      value={firstName}
+                      onChange={(e) => {
+                        setFirstName(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder={t.firstNamePlaceholder}
+                      className="mt-0.5 min-h-[42px] w-full bg-transparent text-[16px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    />
+                  </div>
+                )}
+
                 <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] px-3.5 py-2 transition-colors focus-within:border-[#B6E21E]">
                   <label
                     htmlFor="auth-email"
@@ -465,6 +655,189 @@ export function AuthScreen({
                   </label>
                   <input
                     id="auth-email"
+                    type="email"
+                    dir="ltr"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                      if (infoMsg) setInfoMsg(null);
+                    }}
+                    placeholder={t.emailPlaceholder}
+                    className="mt-0.5 min-h-[42px] w-full bg-transparent text-[16px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] px-3.5 py-2 transition-colors focus-within:border-[#B6E21E]">
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-[11px] font-medium text-[var(--text-muted)]"
+                  >
+                    {t.passwordLabel}
+                  </label>
+                  <div className="mt-0.5 flex items-center gap-2">
+                    <input
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      dir="ltr"
+                      autoComplete={
+                        passwordMode === 'signup'
+                          ? 'new-password'
+                          : 'current-password'
+                      }
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder={
+                        passwordMode === 'signup'
+                          ? t.newPasswordPlaceholder
+                          : t.passwordPlaceholder
+                      }
+                      className="min-h-[42px] w-full min-w-0 bg-transparent text-[16px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? t.hidePassword : t.showPassword}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[12px]">
+                  {passwordMode === 'signin' ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={submitting || googleBusy || resetBusy}
+                        onClick={() => void handleForgotPassword()}
+                        className="font-medium text-[var(--text-secondary)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline disabled:opacity-50"
+                      >
+                        {resetBusy ? t.resettingPassword : t.forgotPassword}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting || googleBusy || resetBusy}
+                        onClick={() => {
+                          setStep('otp-email');
+                          setErrorMsg(null);
+                          setInfoMsg(null);
+                        }}
+                        className="font-medium text-[var(--text-muted)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline disabled:opacity-50"
+                      >
+                        {t.useEmailCode}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="text-[11.5px] text-[var(--text-muted)]">
+                      {t.passwordMinHint}
+                    </span>
+                  )}
+                </div>
+
+                {errorMsg && (
+                  <p
+                    role="alert"
+                    className="rounded-xl bg-[var(--semantic-loss-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[#E5484D]"
+                  >
+                    {errorMsg}
+                  </p>
+                )}
+
+                {infoMsg && !errorMsg && (
+                  <p className="rounded-xl bg-[var(--accent-lime-soft)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--text-primary)]">
+                    {infoMsg}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting || googleBusy || resetBusy}
+                  className="liquid-glass-btn flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[20px] px-4 text-[14.5px] font-semibold text-white disabled:opacity-50"
+                >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {passwordMode === 'signin'
+                      ? submitting
+                        ? t.signingIn
+                        : t.signInBtn
+                      : submitting
+                        ? t.creatingAccount
+                        : t.createAccountBtn}
+                  </span>
+                </button>
+              </div>
+
+              <div className="relative flex items-center justify-center py-0.5">
+                <span className="h-px w-full bg-[var(--border-hairline)]" />
+                <span className="bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-muted)]">
+                  {t.orDivider}
+                </span>
+                <span className="h-px w-full bg-[var(--border-hairline)]" />
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={submitting || googleBusy || resetBusy}
+                  onClick={() => void handleGoogleClick()}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--border-hairline)] bg-white px-4 text-[14px] font-semibold text-[#0B0B0B] transition-colors hover:bg-zinc-50 active:scale-[0.99] disabled:opacity-50"
+                >
+                  {googleBusy ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-[#0B0B0B]" />
+                  ) : (
+                    <GoogleGIcon />
+                  )}
+                  <span>{t.continueWithGoogle}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={submitting || googleBusy || resetBusy}
+                  onClick={onContinueAsGuest}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] px-4 text-[14px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[#B6E21E] active:scale-[0.99] disabled:opacity-50"
+                >
+                  <UserRound className="h-4 w-4 text-[var(--text-secondary)]" />
+                  <span>{t.continueAsGuest}</span>
+                </button>
+
+                <p className="text-center text-[11.5px] text-[var(--text-muted)]">
+                  {t.guestLocalHint}
+                </p>
+              </div>
+            </form>
+          )}
+
+          {step === 'otp-email' && (
+            <form onSubmit={(e) => void handleOtpEmailSubmit(e)} className="space-y-4">
+              <div className="space-y-1">
+                <h1 className="text-[clamp(1.375rem,4vw,1.625rem)] leading-tight font-bold tracking-tight text-[var(--text-primary)]">
+                  {t.signInTitle}
+                </h1>
+                <p className="text-[13.5px] text-[var(--text-secondary)]">
+                  {t.signInOtpSubtitle}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-input)] px-3.5 py-2 transition-colors focus-within:border-[#B6E21E]">
+                  <label
+                    htmlFor="auth-otp-email"
+                    className="block text-[11px] font-medium text-[var(--text-muted)]"
+                  >
+                    {t.emailLabel}
+                  </label>
+                  <input
+                    id="auth-otp-email"
                     type="email"
                     dir="ltr"
                     autoComplete="email"
@@ -495,29 +868,21 @@ export function AuthScreen({
                   {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                   <span>{submitting ? t.sendingCode : t.continueBtn}</span>
                 </button>
-              </div>
 
-              <div className="relative flex items-center justify-center py-0.5">
-                <span className="h-px w-full bg-[var(--border-hairline)]" />
-                <span className="bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-muted)]">
-                  {t.orDivider}
-                </span>
-                <span className="h-px w-full bg-[var(--border-hairline)]" />
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setStep('email');
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5 rtl:scale-x-[-1]" />
+                  <span>{t.backToPasswordLogin}</span>
+                </button>
               </div>
-
-              <button
-                type="button"
-                disabled={submitting || googleBusy}
-                onClick={() => void handleGoogleClick()}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--border-hairline)] bg-white px-4 text-[14px] font-semibold text-[#0B0B0B] transition-colors hover:bg-zinc-50 active:scale-[0.99] disabled:opacity-50"
-              >
-                {googleBusy ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-[#0B0B0B]" />
-                ) : (
-                  <GoogleGIcon />
-                )}
-                <span>{t.continueWithGoogle}</span>
-              </button>
             </form>
           )}
 
@@ -607,7 +972,7 @@ export function AuthScreen({
                   type="button"
                   disabled={submitting}
                   onClick={() => {
-                    setStep('email');
+                    setStep('otp-email');
                     setDigits(['', '', '', '', '', '']);
                     setErrorMsg(null);
                     setInfoMsg(null);
