@@ -13,10 +13,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp({
-  ...firebaseConfig,
-  authDomain: 'breakpoit-app.vercel.app',
-});
+const app = initializeApp(firebaseConfig);
 
 // Genuine Firestore permission/query errors are caught, logged, and rethrown via
 // handleFirestoreError(); silence noisy internal SDK reconnect warnings on transient blips.

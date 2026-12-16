@@ -1001,9 +1001,14 @@ export default function App() {
 
       const run = (async () => {
         deactivateGuestSession();
-        const prevMarker = sessionStorage.getItem(SESSION_UID_MARKER);
+        let prevMarker: string | null = null;
+        try {
+          prevMarker = sessionStorage.getItem(SESSION_UID_MARKER);
+          sessionStorage.setItem(SESSION_UID_MARKER, fbUser.uid);
+        } catch {
+          // ignore storage failures in restricted browsers
+        }
         const shouldIncrementLogin = prevMarker !== fbUser.uid;
-        sessionStorage.setItem(SESSION_UID_MARKER, fbUser.uid);
 
         const fallbackFirstName = extractFirstName(
           chosenDisplayName,
