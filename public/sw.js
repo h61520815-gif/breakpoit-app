@@ -1,4 +1,4 @@
-const CACHE_NAME = 'breakpoint-static-v4';
+const CACHE_NAME = 'breakpoint-static-v5';
 const FONTS_CACHE_NAME = 'breakpoint-fonts-v4';
 const ACTIVE_CACHES = new Set([CACHE_NAME, FONTS_CACHE_NAME]);
 

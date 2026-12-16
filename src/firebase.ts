@@ -1,5 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  UserCredential,
+  browserPopupRedirectResolver,
+  getAuth,
+  getRedirectResult,
+} from 'firebase/auth';
 import {
   Firestore,
   doc,
@@ -89,7 +95,17 @@ export function shouldUseGoogleRedirect(): boolean {
     win.ReactNativeWebView || win.Capacitor || win.cordova || win.Android,
   );
 
+  const navWithUaData = navigator as Navigator & {
+    userAgentData?: { mobile?: boolean };
+  };
+  const isUaDataMobile = navWithUaData.userAgentData?.mobile === true;
+  const isAndroidTwaReferrer =
+    typeof document !== 'undefined' &&
+    document.referrer.startsWith('android-app://');
+
   return (
+    isUaDataMobile ||
+    isAndroidTwaReferrer ||
     isMobileUa ||
     isIpadOsDesktopUa ||
     isAndroidWebView ||
@@ -97,6 +113,22 @@ export function shouldUseGoogleRedirect(): boolean {
     isInAppBrowser ||
     hasNativeBridge
   );
+}
+
+let pendingRedirectPromise: Promise<UserCredential | null> | null = null;
+
+/**
+ * Resolves Firebase Auth's redirect result at most once per page load so
+ * React remounts or StrictMode cannot lose or double-consume the credential.
+ */
+export function consumeGoogleRedirectResult(): Promise<UserCredential | null> {
+  if (!pendingRedirectPromise) {
+    pendingRedirectPromise = getRedirectResult(
+      auth,
+      browserPopupRedirectResolver,
+    );
+  }
+  return pendingRedirectPromise;
 }
 
 export function markGoogleRedirectPending(): void {

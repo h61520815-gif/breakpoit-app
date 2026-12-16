@@ -1,4 +1,4 @@
-import { User, getRedirectResult, onAuthStateChanged, signOut } from 'firebase/auth';
+import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { Loader2, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -68,6 +68,7 @@ import {
 import {
   auth,
   clearGoogleRedirectPending,
+  consumeGoogleRedirectResult,
   isGoogleRedirectPending,
 } from './firebase';
 import {
@@ -835,9 +836,19 @@ export default function App() {
     [],
   );
 
-  // Initialize base route state (preserving restored screen/step on refresh) and sync browser Back / phone back swipe (popstate)
+  const hasInitializedRouteRef = useRef(false);
+
+  // Initialize base route state (after any Google redirect resolves so hash/state aren't clobbered)
   useEffect(() => {
-    if (typeof window === 'undefined' || parseShareFromLocation()) return;
+    if (
+      hasInitializedRouteRef.current ||
+      !redirectChecked ||
+      typeof window === 'undefined' ||
+      parseShareFromLocation()
+    ) {
+      return;
+    }
+    hasInitializedRouteRef.current = true;
     const existing = window.history.state as {
       bpScreen?: ActiveScreen;
       bpStep?: AnalysisStep;
@@ -879,7 +890,7 @@ export default function App() {
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [redirectChecked]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1484,11 +1495,20 @@ export default function App() {
     const wasPending = isGoogleRedirectPending();
     const isOffline =
       typeof navigator !== 'undefined' && navigator.onLine === false;
+    let redirectTimeoutId: number | null = null;
 
     if (isOffline && !wasPending) {
       setRedirectChecked(true);
     } else {
-      getRedirectResult(auth)
+      // Prevent hanging on the loading gate if a strict WebView stalls Firebase's redirect iframe
+      redirectTimeoutId = window.setTimeout(
+        () => {
+          if (active) setRedirectChecked(true);
+        },
+        wasPending ? 6000 : 2500,
+      );
+
+      consumeGoogleRedirectResult()
         .then(async (result) => {
           clearGoogleRedirectPending();
           if (!active || !result?.user) return;
@@ -1530,12 +1550,18 @@ export default function App() {
           }
         })
         .finally(() => {
+          if (redirectTimeoutId !== null) {
+            window.clearTimeout(redirectTimeoutId);
+          }
           if (active) setRedirectChecked(true);
         });
     }
 
     return () => {
       active = false;
+      if (redirectTimeoutId !== null) {
+        window.clearTimeout(redirectTimeoutId);
+      }
       unsubscribe();
     };
   }, [hydrateGoogleUser]);

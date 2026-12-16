@@ -1,5 +1,6 @@
 import {
   User,
+  browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -471,8 +472,8 @@ export function AuthScreen({
 
   // Reset spinner if the user returns via browser back button (bfcache) from redirect
   useEffect(() => {
-    const handlePageShow = () => {
-      if (!auth.currentUser) {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && !auth.currentUser) {
         setGoogleBusy(false);
         clearGoogleRedirectPending();
       }
@@ -496,10 +497,18 @@ export function AuthScreen({
       if (shouldUseGoogleRedirect()) {
         redirecting = true;
         markGoogleRedirectPending();
-        await signInWithRedirect(auth, googleProvider);
+        await signInWithRedirect(
+          auth,
+          googleProvider,
+          browserPopupRedirectResolver,
+        );
         return;
       }
-      const credential = await signInWithPopup(auth, googleProvider);
+      const credential = await signInWithPopup(
+        auth,
+        googleProvider,
+        browserPopupRedirectResolver,
+      );
       if (!credential.user.emailVerified) {
         await signOut(auth);
         setErrorMsg(t.errGoogleEmailUnverified);
@@ -521,8 +530,9 @@ export function AuthScreen({
         msg.includes('cancelled-popup-request')
       ) {
         setErrorMsg(null);
+      } else if (code === 'auth/popup-blocked') {
+        setErrorMsg(t.errGooglePopupBlocked);
       } else if (
-        code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment' ||
         code === 'auth/unauthorized-domain' ||
         code === 'auth/web-storage-unsupported' ||
