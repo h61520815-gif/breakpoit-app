@@ -13,28 +13,9 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const VERCEL_AUTH_DOMAIN = 'breakpoit-app-o8go.vercel.app';
-
-function resolveAuthDomain(): string {
-  if (typeof window === 'undefined') {
-    return VERCEL_AUTH_DOMAIN;
-  }
-  const { hostname } = window.location;
-  if (
-    !hostname ||
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '::1' ||
-    hostname.endsWith('.run.app')
-  ) {
-    return firebaseConfig.authDomain;
-  }
-  return hostname;
-}
-
 const app = initializeApp({
   ...firebaseConfig,
-  authDomain: resolveAuthDomain(),
+  authDomain: 'breakpoit-app.vercel.app',
 });
 
 // Genuine Firestore permission/query errors are caught, logged, and rethrown via

@@ -502,7 +502,11 @@ export function AuthScreen({
       }
       timedOut = true;
       setGoogleBusy(false);
-      setErrorMsg(t.errGooglePopupBlocked);
+      setErrorMsg(
+        typeof navigator !== 'undefined' && navigator.onLine === false
+          ? t.errNetwork
+          : t.errGooglePopupBlocked,
+      );
     }, 10_000);
 
     try {
@@ -558,6 +562,8 @@ export function AuthScreen({
         code === 'auth/missing-initial-state'
       ) {
         setErrorMsg(t.errGoogleUnsupported);
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMsg(t.errNetwork);
       } else {
         setErrorMsg(t.errGoogleFailed);
       }
