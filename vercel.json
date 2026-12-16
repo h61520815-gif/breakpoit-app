@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/__/auth/:path*",
+      "destination": "https://studied-site-4g33w.firebaseapp.com/__/auth/:path*"
+    },
+    {
+      "source": "/__/firebase/init.json",
+      "destination": "https://studied-site-4g33w.firebaseapp.com/__/firebase/init.json"
+    }
+  ]
+}

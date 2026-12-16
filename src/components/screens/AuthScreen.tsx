@@ -106,6 +106,9 @@ export function AuthScreen({
   const boxRefs = useRef<(HTMLInputElement | null)[]>([]);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const lastSubmittedCodeRef = useRef<string>('');
+  const googleTimeoutRef = useRef<number | null>(null);
+  const googleAttemptIdRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
 
   // Sync external initialStep changes (e.g., restored cookie session needing name)
   useEffect(() => {
@@ -457,21 +460,51 @@ export function AuthScreen({
     }
   };
 
-  // Reset spinner if the user returns via browser back/forward cache (bfcache)
+  const clearGooglePopupTimer = () => {
+    if (googleTimeoutRef.current !== null) {
+      window.clearTimeout(googleTimeoutRef.current);
+      googleTimeoutRef.current = null;
+    }
+  };
+
+  // Track unmount and reset spinner if the user returns via browser back/forward cache (bfcache)
   useEffect(() => {
+    isMountedRef.current = true;
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted && !auth.currentUser) {
+        googleAttemptIdRef.current += 1;
+        clearGooglePopupTimer();
         setGoogleBusy(false);
       }
     };
     window.addEventListener('pageshow', handlePageShow);
-    return () => window.removeEventListener('pageshow', handlePageShow);
+    return () => {
+      isMountedRef.current = false;
+      clearGooglePopupTimer();
+      window.removeEventListener('pageshow', handlePageShow);
+    };
   }, []);
 
   const handleGoogleClick = async () => {
+    const attemptId = googleAttemptIdRef.current + 1;
+    googleAttemptIdRef.current = attemptId;
+    clearGooglePopupTimer();
     setGoogleBusy(true);
     setErrorMsg(null);
     setInfoMsg(null);
+
+    let timedOut = false;
+    // Safety timeout: stop the spinner if the popup is silently blocked or stalls in an Android TWA/WebView.
+    googleTimeoutRef.current = window.setTimeout(() => {
+      googleTimeoutRef.current = null;
+      if (!isMountedRef.current || googleAttemptIdRef.current !== attemptId) {
+        return;
+      }
+      timedOut = true;
+      setGoogleBusy(false);
+      setErrorMsg(t.errGooglePopupBlocked);
+    }, 10_000);
+
     try {
       // Invoke signInWithPopup synchronously inside the click gesture so mobile browsers allow the popup.
       const credential = await signInWithPopup(
@@ -479,13 +512,31 @@ export function AuthScreen({
         googleProvider,
         browserPopupRedirectResolver,
       );
+      if (googleAttemptIdRef.current === attemptId) {
+        clearGooglePopupTimer();
+      }
+      if (!isMountedRef.current || googleAttemptIdRef.current !== attemptId) {
+        return;
+      }
+      if (timedOut) {
+        setErrorMsg(null);
+        setGoogleBusy(true);
+      }
       if (!credential.user.emailVerified) {
         await signOut(auth);
-        setErrorMsg(t.errGoogleEmailUnverified);
+        if (isMountedRef.current && googleAttemptIdRef.current === attemptId) {
+          setErrorMsg(t.errGoogleEmailUnverified);
+        }
         return;
       }
       await onGoogleAuthenticated(credential.user);
     } catch (err) {
+      if (googleAttemptIdRef.current === attemptId) {
+        clearGooglePopupTimer();
+      }
+      if (!isMountedRef.current || googleAttemptIdRef.current !== attemptId) {
+        return;
+      }
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code ?? '')
@@ -511,7 +562,10 @@ export function AuthScreen({
         setErrorMsg(t.errGoogleFailed);
       }
     } finally {
-      setGoogleBusy(false);
+      if (isMountedRef.current && googleAttemptIdRef.current === attemptId) {
+        clearGooglePopupTimer();
+        setGoogleBusy(false);
+      }
     }
   };
 

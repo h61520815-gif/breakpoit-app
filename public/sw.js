@@ -1,4 +1,4 @@
-const CACHE_NAME = 'breakpoint-static-v6';
+const CACHE_NAME = 'breakpoint-static-v7';
 const FONTS_CACHE_NAME = 'breakpoint-fonts-v4';
 const ACTIVE_CACHES = new Set([CACHE_NAME, FONTS_CACHE_NAME]);
 
@@ -107,6 +107,7 @@ self.addEventListener('fetch', (event) => {
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/__/auth/') ||
+    url.pathname.startsWith('/__/firebase/') ||
     url.pathname === '/sw.js' ||
     url.pathname.startsWith('/@vite/') ||
     url.pathname.startsWith('/@react-refresh') ||
