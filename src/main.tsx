@@ -4,9 +4,21 @@ import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloadedForSwUpdate = false;
+  if (hadController) {
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (reloadedForSwUpdate) return;
+      reloadedForSwUpdate = true;
+      window.location.reload();
+    });
+  }
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js', {scope: '/', updateViaCache: 'none'})
+      .then((registration) => {
+        void registration.update().catch(() => {});
+      })
       .catch(() => {
         // Ignore registration errors in unsupported or restricted contexts.
       });

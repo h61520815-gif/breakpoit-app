@@ -43,6 +43,39 @@ interface AuthScreenProps {
   onCancelPendingName?: () => void;
 }
 
+const OFFICIAL_APP_HOST = 'breakpoit-app.vercel.app';
+const OFFICIAL_APP_URL = `https://${OFFICIAL_APP_HOST}/`;
+const IPV4_PATTERN = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+function isUrlInAuthorizedDomains(domains: string[], urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr);
+    const protocol = parsed.protocol;
+    const hostname = parsed.hostname.toLowerCase();
+    for (const raw of domains) {
+      const domain = String(raw || '').trim().toLowerCase();
+      if (!domain) continue;
+      if (domain.startsWith('chrome-extension://')) {
+        if (protocol === 'chrome-extension:' && new URL(domain).hostname === hostname) {
+          return true;
+        }
+        continue;
+      }
+      if (protocol !== 'http:' && protocol !== 'https:') continue;
+      if (IPV4_PATTERN.test(domain)) {
+        if (hostname === domain) return true;
+        continue;
+      }
+      if (hostname === domain || hostname.endsWith(`.${domain}`)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function GoogleGIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
@@ -99,6 +132,7 @@ export function AuthScreen({
   const [submitting, setSubmitting] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showOfficialLink, setShowOfficialLink] = useState(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
   const [lockedOut, setLockedOut] = useState(false);
@@ -109,6 +143,7 @@ export function AuthScreen({
   const googleTimeoutRef = useRef<number | null>(null);
   const googleAttemptIdRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
+  const domainAuthStatusRef = useRef<'unknown' | 'authorized' | 'unauthorized'>('unknown');
 
   // Sync external initialStep changes (e.g., restored cookie session needing name)
   useEffect(() => {
@@ -222,6 +257,7 @@ export function AuthScreen({
 
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setShowOfficialLink(false);
     const cleanEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       setErrorMsg(t.errInvalidEmail);
@@ -272,6 +308,7 @@ export function AuthScreen({
   };
 
   const handleForgotPassword = async () => {
+    setShowOfficialLink(false);
     const cleanEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       setErrorMsg(t.errInvalidEmail);
@@ -485,11 +522,58 @@ export function AuthScreen({
     };
   }, []);
 
+  // Check in the background whether the current origin is in Firebase Authorized Domains so
+  // clicking Google Sign-In on an unauthorized alias/preview URL shows a clear in-app message
+  // instead of letting signInWithPopup optimistically open a white "The requested action is invalid." tab.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const apiKey = auth.config.apiKey;
+    if (!apiKey) return;
+    const controller = new AbortController();
+    fetch(
+      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(apiKey)}`,
+      { signal: controller.signal },
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { authorizedDomains?: unknown } | null) => {
+        if (!data || !Array.isArray(data.authorizedDomains)) return;
+        const domains = data.authorizedDomains.filter(
+          (item): item is string => typeof item === 'string',
+        );
+        domainAuthStatusRef.current = isUrlInAuthorizedDomains(
+          domains,
+          window.location.href,
+        )
+          ? 'authorized'
+          : 'unauthorized';
+      })
+      .catch(() => {
+        // Leave as 'unknown' so offline/transient failures never block signInWithPopup.
+      });
+    return () => controller.abort();
+  }, []);
+
+  const reportUnauthorizedDomain = () => {
+    const currentHost =
+      typeof window !== 'undefined'
+        ? window.location.hostname || window.location.origin
+        : '';
+    setShowOfficialLink(currentHost.toLowerCase() !== OFFICIAL_APP_HOST);
+    setErrorMsg(t.errGoogleUnauthorizedDomain.replace('{host}', currentHost || 'unknown'));
+  };
+
   const handleGoogleClick = async () => {
+    if (domainAuthStatusRef.current === 'unauthorized') {
+      setInfoMsg(null);
+      reportUnauthorizedDomain();
+      return;
+    }
+
     const attemptId = googleAttemptIdRef.current + 1;
     googleAttemptIdRef.current = attemptId;
     clearGooglePopupTimer();
     setGoogleBusy(true);
+    setShowOfficialLink(false);
     setErrorMsg(null);
     setInfoMsg(null);
 
@@ -523,6 +607,7 @@ export function AuthScreen({
         return;
       }
       if (timedOut) {
+        setShowOfficialLink(false);
         setErrorMsg(null);
         setGoogleBusy(true);
       }
@@ -555,9 +640,11 @@ export function AuthScreen({
         setErrorMsg(null);
       } else if (code === 'auth/popup-blocked') {
         setErrorMsg(t.errGooglePopupBlocked);
+      } else if (code === 'auth/unauthorized-domain') {
+        domainAuthStatusRef.current = 'unauthorized';
+        reportUnauthorizedDomain();
       } else if (
         code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/unauthorized-domain' ||
         code === 'auth/web-storage-unsupported' ||
         code === 'auth/missing-initial-state'
       ) {
@@ -825,12 +912,20 @@ export function AuthScreen({
                 </div>
 
                 {errorMsg && (
-                  <p
+                  <div
                     role="alert"
-                    className="rounded-xl bg-[var(--semantic-loss-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[#E5484D]"
+                    className="space-y-1.5 rounded-xl bg-[var(--semantic-loss-soft)] px-3.5 py-2.5 text-[12.5px] font-medium text-[#E5484D]"
                   >
-                    {errorMsg}
-                  </p>
+                    <p>{errorMsg}</p>
+                    {showOfficialLink && (
+                      <a
+                        href={OFFICIAL_APP_URL}
+                        className="inline-block font-semibold underline underline-offset-4 hover:opacity-80"
+                      >
+                        {t.openOfficialApp}
+                      </a>
+                    )}
+                  </div>
                 )}
 
                 {infoMsg && !errorMsg && (
